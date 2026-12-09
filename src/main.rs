@@ -1,7 +1,6 @@
 mod ansi;
 mod clipboard;
 mod config;
-mod diagram;
 mod doc;
 mod editor;
 mod figure;

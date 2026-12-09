@@ -6,7 +6,6 @@
 //! that changed.
 
 use crate::files::{self, Entry};
-use crate::render;
 use comrak::nodes::NodeValue;
 use comrak::{Arena, parse_document};
 use serde::{Deserialize, Serialize};
@@ -218,13 +217,13 @@ fn prefix(root: &Path) -> String {
 /// `prefix` the root's within its repository.
 pub fn extract(md: &str, rel: &str, prefix: &str) -> (Option<String>, Vec<String>) {
     let arena = Arena::new();
-    let root = parse_document(&arena, md, &render::options());
+    let root = parse_document(&arena, md, &mdplus::options());
     let mut title = None;
     let mut links: Vec<String> = Vec::new();
     for node in root.descendants() {
         match &node.data().value {
             NodeValue::Heading(_) if title.is_none() => {
-                title = Some(render::plain_text(node)).filter(|t| !t.is_empty());
+                title = Some(mdplus::plain_text(node)).filter(|t| !t.is_empty());
             }
             NodeValue::Link(link) => {
                 if let Some(to) = resolve(rel, &link.url, prefix)
@@ -244,7 +243,7 @@ pub fn extract(md: &str, rel: &str, prefix: &str) -> (Option<String>, Vec<String
 /// paths that leave the root. A leading `/` means the top of the repository,
 /// as on GitHub; the root is `prefix` below it.
 pub fn resolve(from: &str, url: &str, prefix: &str) -> Option<String> {
-    let path = render::local_path(url)?;
+    let path = mdplus::links::local_path(url)?;
     if path.is_empty() || !files::is_markdown(Path::new(&path)) {
         return None;
     }

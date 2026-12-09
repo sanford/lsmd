@@ -1,0 +1,26 @@
+[package]
+name = "mdplus"
+version = "0.1.0"
+edition = "2024"
+description = "Markdown+ documents: GitHub-flavored Markdown read for any renderer, with links, code highlighting and Mermaid diagrams"
+repository = "https://github.com/sanford/lsmd"
+license = "MPL-2.0"
+keywords = ["markdown", "commonmark", "gfm", "mermaid", "renderer"]
+categories = ["text-processing", "parser-implementations"]
+
+[features]
+default = ["highlight", "diagrams"]
+# Code in a syntax theme's colors (syntect, with bat's extra syntaxes).
+highlight = ["dep:syntect", "dep:two-face"]
+# Mermaid diagrams and SVG drawn to pixels.
+diagrams = ["dep:mermaid-rs-renderer", "dep:resvg", "dep:image"]
+
+[dependencies]
+comrak.workspace = true
+syntect = { workspace = true, optional = true }
+two-face = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+# Mermaid diagrams: laid out as SVG and drawn to pixels by resvg (the version
+# mermaid-rs-renderer uses). Pinned: early and single-maintainer.
+mermaid-rs-renderer = { version = "=0.3.1", default-features = false, optional = true }
+resvg = { version = "0.47.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts"], optional = true }

@@ -4,7 +4,7 @@ use crate::highlight::{self, expand_tabs};
 use crate::theme::Theme;
 use crate::wrap::{self, LinkSpan, Piece, WLine};
 use comrak::nodes::{AlertType, ListDelimType, ListType, NodeValue, TableAlignment};
-use comrak::{Anchorizer, Arena, Node, Options, parse_document};
+use comrak::{Anchorizer, Arena, Node, parse_document};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 use std::cell::RefCell;
@@ -85,22 +85,6 @@ impl RLine {
 /// How deeply blocks may nest before the rest is shown as plain text.
 const MAX_DEPTH: usize = 64;
 
-/// GitHub-flavored Markdown, plus the extensions GitHub renders.
-pub(crate) fn options() -> Options<'static> {
-    let mut options = Options::default();
-    let ext = &mut options.extension;
-    ext.strikethrough = true;
-    ext.table = true;
-    ext.autolink = true;
-    ext.tasklist = true;
-    ext.footnotes = true;
-    ext.alerts = true;
-    ext.math_dollars = true;
-    ext.description_lists = true;
-    ext.front_matter_delimiter = Some("---".into());
-    options
-}
-
 /// Renders `md` into lines at most `width` columns wide (except where the
 /// width is too small for a table's borders or a list's indent).
 /// Relative links are checked against the files in `base`, the document's
@@ -125,7 +109,7 @@ fn render_with(
     big: bool,
 ) -> Rendered {
     let arena = Arena::new();
-    let root = parse_document(&arena, md, &options());
+    let root = parse_document(&arena, md, &mdplus::options());
     let mut r = Renderer {
         theme,
         width: width.max(1),
@@ -310,7 +294,7 @@ impl Renderer<'_> {
         // overflow the stack. Nothing real comes near this, so past it,
         // show the text.
         if self.depth >= MAX_DEPTH {
-            let text = plain_text(node);
+            let text = mdplus::plain_text(node);
             self.para(&[Piece::Text(text, self.theme.dim())]);
             return;
         }
@@ -346,7 +330,7 @@ impl Renderer<'_> {
             NodeValue::CodeBlock(code) => {
                 // Past the opening fence, if there is one.
                 let first = ast.sourcepos.start.line + usize::from(code.fenced);
-                if crate::diagram::is_mermaid(&code.info) {
+                if mdplus::diagram::is_mermaid(&code.info) {
                     self.diagram(&code.info, &code.literal, first);
                 } else {
                     self.code_block(&code.info, &code.literal, first);
@@ -407,7 +391,7 @@ impl Renderer<'_> {
             .max()
             .unwrap_or(0);
         self.flush_gap();
-        let text = plain_text(node);
+        let text = mdplus::plain_text(node);
         self.headings.push(Heading {
             line: self.out.len(),
             level,
@@ -494,8 +478,8 @@ impl Renderer<'_> {
     /// A Mermaid diagram: room for its picture once it's drawn, if the
     /// terminal can show one; until then, or if it can't be drawn, the code.
     fn diagram(&mut self, info: &str, source: &str, first: usize) {
-        use crate::diagram::Look;
         use crate::picture::State;
+        use mdplus::diagram::Look;
         let background = match self.theme.code_bg {
             Some(ratatui::style::Color::Rgb(r, g, b)) => Some([r, g, b]),
             _ => None,
@@ -634,8 +618,8 @@ impl Renderer<'_> {
             .iter()
             .map(|image| {
                 let base = self.base?;
-                let path = local_path(&image.url).filter(|p| !p.is_empty())?;
-                crate::picture::file(&local_target(base, self.site, &path))
+                let path = mdplus::links::local_path(&image.url).filter(|p| !p.is_empty())?;
+                crate::picture::file(&mdplus::links::local_target(base, self.site, &path))
             })
             .collect();
         if !states.iter().any(|s| matches!(s, Some(State::Ready(_)))) {
@@ -660,13 +644,13 @@ impl Renderer<'_> {
         self.code_block_lines(info, literal, first);
         self.code_blocks.push(CodeBlock {
             lines: start..self.out.len(),
-            lang: highlight::language(info).to_string(),
+            lang: mdplus::code::language(info).to_string(),
             code: literal.to_string(),
         });
     }
 
     fn code_block_lines(&mut self, info: &str, literal: &str, first_line: usize) {
-        let lang = highlight::language(info);
+        let lang = mdplus::code::language(info);
         let theme = self.theme;
         let base = theme.code_block();
         let lines = highlight::highlight(literal, lang, theme, base);
@@ -890,7 +874,7 @@ impl Renderer<'_> {
     fn inline(&self, node: Node<'_>, style: Style, out: &mut Vec<Piece>) {
         // As for blocks: deep enough nesting could overflow the stack.
         if self.inline_depth.get() >= MAX_DEPTH {
-            out.push(Piece::Text(plain_text(node), style));
+            out.push(Piece::Text(mdplus::plain_text(node), style));
             return;
         }
         self.inline_depth.set(self.inline_depth.get() + 1);
@@ -953,7 +937,7 @@ impl Renderer<'_> {
                 out.push(Piece::LinkEnd);
             }
             NodeValue::Image(link) => {
-                let alt = plain_text(node);
+                let alt = mdplus::plain_text(node);
                 let label = if alt.is_empty() {
                     "[image]".into()
                 } else {
@@ -983,10 +967,10 @@ impl Renderer<'_> {
     /// Whether `url` is a relative link to a file that isn't there.
     fn broken(&self, url: &str) -> bool {
         let Some(base) = self.base else { return false };
-        let Some(path) = local_path(url) else {
+        let Some(path) = mdplus::links::local_path(url) else {
             return false;
         };
-        !path.is_empty() && !local_target(base, self.site, &path).exists()
+        !path.is_empty() && !mdplus::links::local_target(base, self.site, &path).exists()
     }
 
     fn inline_children(&self, node: Node<'_>, style: Style, out: &mut Vec<Piece>) {
@@ -994,66 +978,6 @@ impl Renderer<'_> {
             self.inline(child, style, out);
         }
     }
-}
-
-/// The file part of a link that points into the file system rather than
-/// the web: `docs/a b.md` for `docs/a%20b.md#usage`.
-pub fn local_path(url: &str) -> Option<String> {
-    let scheme = url.find(':').is_some_and(|i| {
-        url[..i]
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
-            && i > 1
-    });
-    if scheme || url.starts_with("//") {
-        return None;
-    }
-    let path = url.split(['#', '?']).next().unwrap_or("");
-    Some(percent_decode(path))
-}
-
-/// The file a link's path (from [`local_path`]) points to, from a document
-/// in `base`. A leading `/` means `site`, the top of the repository, as on
-/// GitHub, rather than the top of the disk.
-pub fn local_target(base: &Path, site: Option<&Path>, path: &str) -> std::path::PathBuf {
-    match (path.strip_prefix('/'), site) {
-        (Some(rest), Some(site)) => site.join(rest),
-        _ => base.join(path),
-    }
-}
-
-/// Decodes `%20` and friends. Invalid escapes are kept as they are.
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && let Some(hex) = s.get(i + 1..i + 3)
-            && let Ok(b) = u8::from_str_radix(hex, 16)
-        {
-            out.push(b);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// The text of a node's descendants with formatting dropped (image alt text).
-pub(crate) fn plain_text(node: Node<'_>) -> String {
-    let mut s = String::new();
-    for d in node.descendants().skip(1) {
-        match &d.data().value {
-            NodeValue::Text(t) => s.push_str(t),
-            NodeValue::Code(c) => s.push_str(&c.literal),
-            NodeValue::SoftBreak | NodeValue::LineBreak => s.push(' '),
-            _ => {}
-        }
-    }
-    s
 }
 
 /// Shares `room` columns between table columns that would like `natural`
@@ -1359,11 +1283,11 @@ Text first.
         std::fs::write(dir.join("docs/guide.md"), "").unwrap();
         let base = dir.join("docs");
         assert_eq!(
-            local_target(&base, Some(&dir), "/docs/guide.md"),
+            mdplus::links::local_target(&base, Some(&dir), "/docs/guide.md"),
             dir.join("docs/guide.md")
         );
         assert_eq!(
-            local_target(&base, Some(&dir), "guide.md"),
+            mdplus::links::local_target(&base, Some(&dir), "guide.md"),
             dir.join("docs/guide.md")
         );
         // Broken only when the file really isn't there.
@@ -1428,18 +1352,6 @@ Text first.
                 id: 2
             }]
         );
-    }
-
-    #[test]
-    fn finds_local_paths() {
-        assert_eq!(
-            local_path("docs/a%20b.md#x").as_deref(),
-            Some("docs/a b.md")
-        );
-        assert_eq!(local_path("#top").as_deref(), Some(""));
-        assert_eq!(local_path("https://x.io/a.md"), None);
-        assert_eq!(local_path("mailto:me@x.io"), None);
-        assert_eq!(local_path("C:/x.md").as_deref(), Some("C:/x.md"));
     }
 
     #[test]

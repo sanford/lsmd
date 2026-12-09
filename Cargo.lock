@@ -1213,19 +1213,17 @@ dependencies = [
  "image",
  "insta",
  "libc",
- "mermaid-rs-renderer",
+ "mdplus",
  "notify-debouncer-mini",
  "nucleo-matcher",
  "omarchy-themes",
  "ratatui",
  "ratatui-image",
- "resvg",
  "serde",
  "serde_json",
  "syntect",
  "terminal-colorsaurus",
  "toml",
- "two-face",
  "unicode-segmentation",
  "unicode-width",
 ]
@@ -1238,6 +1236,18 @@ checksum = "f3d0581a75c45969c63afd2bb87b1d8b25cfcc556c7a918cf9bb13b0fe8d2381"
 dependencies = [
  "nix 0.31.4",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "mdplus"
+version = "0.1.0"
+dependencies = [
+ "comrak",
+ "image",
+ "mermaid-rs-renderer",
+ "resvg",
+ "syntect",
+ "two-face",
 ]
 
 [[package]]

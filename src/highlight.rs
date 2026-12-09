@@ -4,38 +4,15 @@ use crate::theme::Theme;
 use omarchy_theme::{Palette, Rgb};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
-use std::sync::OnceLock;
-use syntect::easy::HighlightLines;
 use syntect::highlighting::{
     Color, FontStyle, ScopeSelectors, StyleModifier, Theme as SyntaxTheme, ThemeItem, ThemeSettings,
 };
-use syntect::parsing::SyntaxSet;
-use syntect::util::LinesWithEndings;
-use two_face::theme::EmbeddedThemeName;
-
-/// The syntax definitions take a few milliseconds to load, so they're only
-/// loaded for documents that have code in them.
-fn syntaxes() -> &'static SyntaxSet {
-    static SET: OnceLock<SyntaxSet> = OnceLock::new();
-    SET.get_or_init(two_face::syntax::extra_newlines)
-}
 
 fn syntax_theme(theme: &Theme) -> &SyntaxTheme {
     theme
         .syntax
         .as_ref()
-        .unwrap_or_else(|| builtin_theme(theme.dark))
-}
-
-fn builtin_theme(dark: bool) -> &'static SyntaxTheme {
-    static DARK: OnceLock<SyntaxTheme> = OnceLock::new();
-    static LIGHT: OnceLock<SyntaxTheme> = OnceLock::new();
-    let (cell, name) = if dark {
-        (&DARK, EmbeddedThemeName::OneHalfDark)
-    } else {
-        (&LIGHT, EmbeddedThemeName::OneHalfLight)
-    };
-    cell.get_or_init(|| two_face::theme::extra().get(name).clone())
+        .unwrap_or_else(|| mdplus::code::builtin_theme(theme.dark))
 }
 
 /// A syntax theme in an Omarchy palette's colors, scope for scope what
@@ -123,56 +100,37 @@ pub fn palette_theme(p: &Palette) -> SyntaxTheme {
     }
 }
 
-/// The language named by a fence's info string: `rust` in "rust,ignore" or
-/// "rust {.class}".
-pub fn language(info: &str) -> &str {
-    info.split([' ', ',', '{', '\t']).next().unwrap_or("")
-}
-
 /// Highlights `code`, returning one line of spans per source line, with
 /// tabs expanded. Unknown languages come back unstyled (apart from `base`).
 pub fn highlight(code: &str, lang: &str, theme: &Theme, base: Style) -> Vec<Vec<Span<'static>>> {
-    let code = code.strip_suffix('\n').unwrap_or(code);
     let plain = |line: &str| vec![Span::styled(expand_tabs(line), base)];
-
-    if !theme.color || lang.is_empty() {
-        return code.split('\n').map(plain).collect();
-    }
-    let set = syntaxes();
-    let Some(syntax) = set.find_syntax_by_token(lang) else {
+    let tokens = if theme.color {
+        mdplus::code::highlight(code, lang, syntax_theme(theme))
+    } else {
+        None
+    };
+    let Some(lines) = tokens else {
+        let code = code.strip_suffix('\n').unwrap_or(code);
         return code.split('\n').map(plain).collect();
     };
-    let mut hl = HighlightLines::new(syntax, syntax_theme(theme));
-    let mut out = Vec::new();
-    for line in LinesWithEndings::from(code) {
-        let Ok(ranges) = hl.highlight_line(line, set) else {
-            out.push(plain(line.trim_end_matches('\n')));
-            continue;
-        };
-        let spans = ranges
-            .into_iter()
-            .filter_map(|(style, text)| {
-                let text = expand_tabs(text.trim_end_matches(['\n', '\r']));
-                if text.is_empty() {
-                    return None;
-                }
-                let fg = style.foreground;
-                let mut s = base.fg(theme.rgb(fg.r, fg.g, fg.b));
-                if style.font_style.contains(FontStyle::BOLD) {
-                    s = s.add_modifier(Modifier::BOLD);
-                }
-                if style.font_style.contains(FontStyle::ITALIC) {
-                    s = s.add_modifier(Modifier::ITALIC);
-                }
-                Some(Span::styled(text, s))
-            })
-            .collect();
-        out.push(spans);
-    }
-    if out.is_empty() {
-        out.push(Vec::new());
-    }
-    out
+    lines
+        .into_iter()
+        .map(|line| {
+            line.into_iter()
+                .map(|t| {
+                    let [r, g, b] = t.rgb;
+                    let mut s = base.fg(theme.rgb(r, g, b));
+                    if t.bold {
+                        s = s.add_modifier(Modifier::BOLD);
+                    }
+                    if t.italic {
+                        s = s.add_modifier(Modifier::ITALIC);
+                    }
+                    Span::styled(expand_tabs(&t.text), s)
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// Replaces tabs with spaces up to the next multiple of 4 columns. Terminals
@@ -199,13 +157,6 @@ pub fn expand_tabs(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_info_strings() {
-        assert_eq!(language("rust,ignore"), "rust");
-        assert_eq!(language("python {.numberLines}"), "python");
-        assert_eq!(language(""), "");
-    }
 
     #[test]
     fn colors_code_from_an_omarchy_palette() {

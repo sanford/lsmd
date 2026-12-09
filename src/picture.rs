@@ -4,8 +4,8 @@
 //! out, show text until they're ready, and are laid out again when they
 //! are. None of this happens unless the terminal can draw pictures.
 
-use crate::diagram::Look;
 use image::DynamicImage;
+use mdplus::diagram::Look;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -111,7 +111,7 @@ fn start() -> Sender<(u64, Job)> {
     std::thread::spawn(move || {
         for (key, job) in rx {
             let made = match job {
-                Job::Diagram(source, look) => crate::diagram::draw(&source, look),
+                Job::Diagram(source, look) => mdplus::diagram::draw(&source, look),
                 Job::File(path) => load(&path),
             };
             let state = match made {
@@ -165,7 +165,7 @@ fn load(path: &Path) -> Result<(DynamicImage, u32, u32), String> {
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz"));
     if svg {
-        return crate::diagram::draw_svg(&bytes);
+        return mdplus::diagram::draw_svg(&bytes);
     }
     let image = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
     let (width, height) = (image.width(), image.height());

@@ -3,7 +3,7 @@
 
 use super::picker::{Picker, Row, Target};
 use super::{App, Focus};
-use crate::{files, index, render, wrap};
+use crate::{files, index, wrap};
 use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
 use std::path::{Component, Path, PathBuf};
@@ -98,7 +98,7 @@ impl App {
         let (mut sections, mut others, mut web) = (Vec::new(), Vec::new(), Vec::new());
         let mut seen = Vec::new();
         for url in urls {
-            let Some(path) = render::local_path(&url) else {
+            let Some(path) = mdplus::links::local_path(&url) else {
                 if !seen.contains(&url) {
                     seen.push(url.clone());
                     web.push(Row::item(
@@ -126,7 +126,7 @@ impl App {
                 ));
                 continue;
             }
-            let target = clean(&render::local_target(&base, site.as_deref(), &path));
+            let target = clean(&mdplus::links::local_target(&base, site.as_deref(), &path));
             let key = target.to_string_lossy().into_owned();
             if seen.contains(&key) {
                 continue;
@@ -234,8 +234,8 @@ impl App {
 
 /// The Markdown file `url` points to, from a document in `base`.
 fn markdown_target(base: &Path, site: Option<&Path>, url: &str) -> Option<PathBuf> {
-    let path = render::local_path(url).filter(|p| !p.is_empty())?;
-    let target = clean(&render::local_target(base, site, &path));
+    let path = mdplus::links::local_path(url).filter(|p| !p.is_empty())?;
+    let target = clean(&mdplus::links::local_target(base, site, &path));
     files::is_markdown(&target).then_some(target)
 }
 

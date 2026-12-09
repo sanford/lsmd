@@ -6,7 +6,6 @@ use super::menu::{self, Menu};
 use super::picker::{Outcome, Picker, Target};
 use super::{App, Focus};
 use crate::files;
-use crate::render;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::Stylize;
@@ -293,7 +292,7 @@ impl App {
     /// asking) a web page or other file opened by the system.
     pub(super) fn follow(&mut self, url: &str) {
         let Some(doc) = self.current() else { return };
-        let Some(path) = render::local_path(url) else {
+        let Some(path) = mdplus::links::local_path(url) else {
             match crate::open::web(url) {
                 Ok(target) => self.ask_open(target),
                 Err(why) => self.flash = Some(why),
@@ -312,7 +311,7 @@ impl App {
             return;
         }
         let base = doc.base.clone().unwrap_or_default();
-        let target = render::local_target(&base, doc.site.as_deref(), &path);
+        let target = mdplus::links::local_target(&base, doc.site.as_deref(), &path);
         if !target.exists() {
             self.flash = Some(format!("Not found: {path}"));
             return;
