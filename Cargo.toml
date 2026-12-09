@@ -1,6 +1,6 @@
 [package]
 name = "lsmd"
-version = "0.9.3"
+version = "0.10.0"
 edition = "2024"
 description = "A terminal-friendly Markdown (.md) reader built for speed and easy navigation in large projects"
 repository = "https://github.com/sanford/lsmd"
@@ -13,9 +13,8 @@ categories = ["command-line-utilities", "text-processing"]
 exclude = ["docs/", ".github/", ".cargo/", "run.sh", "run.ps1"]
 
 [dependencies]
-# The document model, its own crate (MPL-2.0). From ../mdplus until it's
-# published.
-mdplus = { path = "../mdplus", version = "0.1.0" }
+# The document model, its own crate (MPL-2.0).
+mdplus = "0.1.0"
 # Only to turn on use-dev-tty: without it, macOS can't read keys from the
 # terminal when the document comes in on stdin. Keep in step with ratatui's.
 crossterm = { version = "0.29.0", features = ["use-dev-tty"] }
