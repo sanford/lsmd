@@ -564,9 +564,9 @@ impl Renderer<'_> {
                 {
                     images.extend(child.first_child().map(|c| self.wanted(c)));
                 }
-                NodeValue::HtmlInline(tag) => match crate::html::inline_img(tag) {
+                NodeValue::HtmlInline(tag) => match mdplus::html::inline_img(tag) {
                     Some(img) => images.push(self.wanted_html(img)),
-                    None if crate::html::invisible(tag) => {}
+                    None if mdplus::html::invisible(tag) => {}
                     None => return false,
                 },
                 NodeValue::Text(t) if t.trim().is_empty() => {}
@@ -593,7 +593,7 @@ impl Renderer<'_> {
     }
 
     /// An `<img>` tag's image, to show.
-    fn wanted_html(&self, img: crate::html::Img) -> Wanted {
+    fn wanted_html(&self, img: mdplus::html::Img) -> Wanted {
         let label = if img.alt.is_empty() {
             "[image]".into()
         } else {
@@ -707,7 +707,7 @@ impl Renderer<'_> {
         // A centred logo and the like: the pictures, if they're here.
         let left;
         let mut literal = literal;
-        if let Some((images, rest)) = crate::html::leading_images(literal, self.theme.dark) {
+        if let Some((images, rest)) = mdplus::html::leading_images(literal, self.theme.dark) {
             let images = images.into_iter().map(|i| self.wanted_html(i)).collect();
             if self.images(images) {
                 // Then what's after them: a name under a logo.
