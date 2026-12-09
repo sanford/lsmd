@@ -11,6 +11,13 @@ pub fn language(info: &str) -> &str {
     info.split([' ', ',', '{', '\t']).next().unwrap_or("")
 }
 
+/// Whether a fence's info string makes it a Mermaid diagram.
+pub fn is_mermaid(info: &str) -> bool {
+    info.split_whitespace()
+        .next()
+        .is_some_and(|lang| lang.eq_ignore_ascii_case("mermaid"))
+}
+
 #[cfg(feature = "highlight")]
 pub use highlighting::*;
 

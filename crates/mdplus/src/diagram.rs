@@ -26,11 +26,7 @@ pub struct Look {
     pub background: Option<[u8; 3]>,
 }
 
-pub fn is_mermaid(info: &str) -> bool {
-    info.split_whitespace()
-        .next()
-        .is_some_and(|lang| lang.eq_ignore_ascii_case("mermaid"))
-}
+pub use crate::code::is_mermaid;
 
 /// The system's fonts, loaded once, for the diagrams' text.
 fn fonts() -> Arc<usvg::fontdb::Database> {

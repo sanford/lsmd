@@ -13,11 +13,6 @@ pub fn block(html: &str, theme: &Theme) -> Vec<Piece> {
         .collect()
 }
 
-/// The piece for one inline tag, if it has any visible effect.
-pub fn inline(tag: &str, theme: &Theme) -> Option<Piece> {
-    piece(mdplus::html::inline(tag)?, theme)
-}
-
 fn piece(inline: Inline, theme: &Theme) -> Option<Piece> {
     Some(match inline {
         Inline::Text(text, style) => Piece::Text(text, styled(style, theme)),

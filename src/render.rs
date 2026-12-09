@@ -3,11 +3,10 @@
 use crate::highlight::{self, expand_tabs};
 use crate::theme::Theme;
 use crate::wrap::{self, LinkSpan, Piece, WLine};
-use comrak::nodes::{AlertType, ListDelimType, ListType, NodeValue, TableAlignment};
-use comrak::{Anchorizer, Arena, Node, parse_document};
+use comrak::nodes::AlertType;
+use mdplus::{Alert, Align, Block, BlockKind, Definition, FrontMatter, Inline, Item, Picture, Row};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
-use std::cell::RefCell;
 use std::path::Path;
 
 /// One rendered line.
@@ -82,9 +81,6 @@ impl RLine {
     }
 }
 
-/// How deeply blocks may nest before the rest is shown as plain text.
-const MAX_DEPTH: usize = 64;
-
 /// Renders `md` into lines at most `width` columns wide (except where the
 /// width is too small for a table's borders or a list's indent).
 /// Relative links are checked against the files in `base`, the document's
@@ -108,8 +104,7 @@ fn render_with(
     site: Option<&Path>,
     big: bool,
 ) -> Rendered {
-    let arena = Arena::new();
-    let root = parse_document(&arena, md, &mdplus::options());
+    let doc = mdplus::parse(md);
     let mut r = Renderer {
         theme,
         width: width.max(1),
@@ -119,28 +114,28 @@ fn render_with(
         src: None,
         mark: None,
         list_depth: 0,
-        depth: 0,
         footnotes: false,
         base,
         site,
-        links: RefCell::new(Vec::new()),
-        inline_depth: std::cell::Cell::new(0),
+        links: &doc.links,
         headings: Vec::new(),
         code_blocks: Vec::new(),
         figures: Vec::new(),
         big_headings: big,
         big: Vec::new(),
-        anchors: Anchorizer::new(),
     };
-    for child in root.children() {
-        let pos = child.data().sourcepos;
-        r.src = Some((pos.start.line, pos.end.line));
-        r.block(child, false);
+    if let Some(fm) = &doc.front_matter {
+        r.src = Some(fm.lines);
+        r.front_matter(fm);
+    }
+    for block in &doc.blocks {
+        r.src = Some(block.lines);
+        r.block(block, false);
     }
     Rendered {
         lines: r.out,
         headings: r.headings,
-        links: r.links.into_inner(),
+        links: doc.links.clone(),
         code_blocks: r.code_blocks,
         figures: r.figures,
         big: r.big,
@@ -170,20 +165,15 @@ struct Renderer<'t> {
     /// The source line for the next line emitted: see [`RLine::line`].
     mark: Option<usize>,
     list_depth: usize,
-    /// How many blocks the current one is nested in.
-    depth: usize,
     footnotes: bool,
     base: Option<&'t Path>,
     /// Where links starting with `/` start from: see `files::site_root`.
     site: Option<&'t Path>,
-    /// Nesting of the inline being collected. A Cell for the same reason.
-    inline_depth: std::cell::Cell<usize>,
-    /// Link targets. A RefCell because inlines are collected through `&self`.
-    links: RefCell<Vec<String>>,
+    /// The document's link targets.
+    links: &'t [String],
     headings: Vec<Heading>,
     code_blocks: Vec<CodeBlock>,
     figures: Vec<Figure>,
-    anchors: Anchorizer,
 }
 
 impl Renderer<'_> {
@@ -281,93 +271,96 @@ impl Renderer<'_> {
         }
     }
 
-    fn children(&mut self, node: Node<'_>, tight: bool) {
-        for child in node.children() {
-            self.block(child, tight);
+    fn blocks(&mut self, blocks: &[Block], tight: bool) {
+        for block in blocks {
+            self.block(block, tight);
         }
     }
 
     /// Renders a block. `tight` is set inside tight lists, where paragraphs
     /// aren't separated by blank lines.
-    fn block(&mut self, node: Node<'_>, tight: bool) {
-        // Hostile files can nest quotes or lists thousands deep, which would
-        // overflow the stack. Nothing real comes near this, so past it,
-        // show the text.
-        if self.depth >= MAX_DEPTH {
-            let text = mdplus::plain_text(node);
-            self.para(&[Piece::Text(text, self.theme.dim())]);
-            return;
-        }
-        self.depth += 1;
+    fn block(&mut self, block: &Block, tight: bool) {
         // The first line it renders is numbered with its first line.
-        self.mark = Some(node.data().sourcepos.start.line);
-        self.block_inner(node, tight);
-        self.depth -= 1;
-    }
-
-    fn block_inner(&mut self, node: Node<'_>, tight: bool) {
-        let ast = node.data();
-        match &ast.value {
-            NodeValue::FrontMatter(text) => self.front_matter(text, ast.sourcepos.start.line),
-            NodeValue::Paragraph if self.pictures(node) => {}
-            NodeValue::Paragraph => {
-                let pieces = self.inlines(node, Style::default());
-                self.para(&pieces);
-                if !tight {
-                    self.gap();
+        self.mark = Some(block.lines.0);
+        match &block.kind {
+            BlockKind::Paragraph(text) => self.paragraph(text, tight),
+            BlockKind::Pictures { pictures, text } => {
+                let wanted = pictures.iter().map(|p| self.wanted(p)).collect();
+                if !self.images(wanted) {
+                    self.paragraph(text, tight);
                 }
             }
-            NodeValue::Heading(h) => self.heading(node, h.level),
-            NodeValue::BlockQuote | NodeValue::MultilineBlockQuote(_) => {
+            BlockKind::Heading { level, text, slug } => self.heading(*level, text, slug),
+            BlockKind::Quote(blocks) => {
                 let bar = Span::styled("│ ", self.theme.quote());
                 self.push_prefix(vec![bar.clone()], vec![bar]);
-                self.children(node, false);
+                self.blocks(blocks, false);
                 self.pop_prefix();
                 self.gap();
             }
-            NodeValue::Alert(alert) => self.alert(node, alert.alert_type, alert.title.as_deref()),
-            NodeValue::List(list) => self.list(node, list, tight),
-            NodeValue::CodeBlock(code) => {
-                // Past the opening fence, if there is one.
-                let first = ast.sourcepos.start.line + usize::from(code.fenced);
-                if mdplus::diagram::is_mermaid(&code.info) {
-                    self.diagram(&code.info, &code.literal, first);
+            BlockKind::Alert {
+                kind,
+                title,
+                blocks,
+            } => self.alert(*kind, title, blocks),
+            BlockKind::List {
+                start,
+                paren,
+                tight: list_tight,
+                items,
+            } => self.list(*start, *paren, *list_tight, items, tight),
+            BlockKind::Code {
+                info, text, first, ..
+            } => {
+                if mdplus::diagram::is_mermaid(info) {
+                    self.diagram(info, text, *first);
                 } else {
-                    self.code_block(&code.info, &code.literal, first);
+                    self.code_block(info, text, *first);
                 }
                 self.gap();
             }
-            NodeValue::HtmlBlock(html) => self.html_block(&html.literal),
-            NodeValue::ThematicBreak(_) => {
+            BlockKind::Html(html) => self.html_block(html),
+            BlockKind::Rule => {
                 let rule = "─".repeat(self.avail());
                 self.emit(vec![Span::styled(rule, self.theme.dim())]);
                 self.gap();
             }
-            NodeValue::Table(table) => {
-                self.table(node, &table.alignments);
+            BlockKind::Table { align, rows } => {
+                self.table(align, rows);
                 self.gap();
             }
-            NodeValue::FootnoteDefinition(def) => self.footnote(node, &def.name),
-            NodeValue::DescriptionTerm => {
-                let bold = self.theme.modifier(Style::default(), Modifier::BOLD);
-                let pieces = self.inlines(node, bold);
-                self.para(&pieces);
-            }
-            NodeValue::DescriptionDetails => {
-                let indent = vec![Span::raw("    ")];
-                self.push_prefix(indent.clone(), indent);
-                self.children(node, false);
-                self.pop_prefix();
-            }
-            NodeValue::DescriptionList => {
-                self.children(node, false);
+            BlockKind::Footnote { name, blocks } => self.footnote(name, blocks),
+            BlockKind::Definitions(defs) => {
+                for def in defs {
+                    self.definition(def);
+                }
                 self.gap();
             }
-            _ => self.children(node, tight),
         }
     }
 
-    fn heading(&mut self, node: Node<'_>, level: u8) {
+    fn paragraph(&mut self, text: &[Inline], tight: bool) {
+        let pieces = self.pieces(text, Style::default());
+        self.para(&pieces);
+        if !tight {
+            self.gap();
+        }
+    }
+
+    fn definition(&mut self, def: &Definition) {
+        self.mark = Some(def.line);
+        if let Some(term) = &def.term {
+            let bold = self.theme.modifier(Style::default(), Modifier::BOLD);
+            let pieces = self.pieces(term, bold);
+            self.para(&pieces);
+        }
+        let indent = vec![Span::raw("    ")];
+        self.push_prefix(indent.clone(), indent);
+        self.blocks(&def.details, false);
+        self.pop_prefix();
+    }
+
+    fn heading(&mut self, level: u8, text: &[Inline], slug: &str) {
         let style = self.theme.heading(level);
         let mut pieces = Vec::new();
         if level >= 3 {
@@ -376,7 +369,7 @@ impl Renderer<'_> {
                 self.theme.dim(),
             ));
         }
-        pieces.extend(self.inlines(node, style));
+        pieces.extend(self.pieces(text, style));
         // Top-level ones, where the terminal can draw them twice the size.
         let big = level <= 2 && self.prefix.is_empty() && self.big_headings;
         let avail = if big {
@@ -391,12 +384,11 @@ impl Renderer<'_> {
             .max()
             .unwrap_or(0);
         self.flush_gap();
-        let text = mdplus::plain_text(node);
         self.headings.push(Heading {
             line: self.out.len(),
             level,
-            slug: self.anchors.anchorize(&text),
-            text,
+            slug: slug.to_string(),
+            text: mdplus::inline_text(text),
         });
         for line in lines {
             if big {
@@ -415,58 +407,55 @@ impl Renderer<'_> {
         self.gap();
     }
 
-    fn alert(&mut self, node: Node<'_>, kind: AlertType, title: Option<&str>) {
-        let style = self.theme.alert(kind);
+    fn alert(&mut self, kind: Alert, title: &str, blocks: &[Block]) {
+        let style = self.theme.alert(match kind {
+            Alert::Note => AlertType::Note,
+            Alert::Tip => AlertType::Tip,
+            Alert::Important => AlertType::Important,
+            Alert::Warning => AlertType::Warning,
+            Alert::Caution => AlertType::Caution,
+        });
         let bar = Span::styled("│ ", style);
         self.push_prefix(vec![bar.clone()], vec![bar]);
-        let title = title.unwrap_or(match kind {
-            AlertType::Note => "Note",
-            AlertType::Tip => "Tip",
-            AlertType::Important => "Important",
-            AlertType::Warning => "Warning",
-            AlertType::Caution => "Caution",
-            // Any kind added later reads as a note.
-            _ => "Note",
-        });
         let title_style = self.theme.modifier(style, Modifier::BOLD);
         self.para(&[Piece::Text(title.to_string(), title_style)]);
-        self.children(node, false);
+        self.blocks(blocks, false);
         self.pop_prefix();
         self.gap();
     }
 
-    fn list(&mut self, node: Node<'_>, list: &comrak::nodes::NodeList, tight: bool) {
-        let items: Vec<_> = node.children().collect();
-        let last = list.start + items.len().saturating_sub(1);
+    fn list(
+        &mut self,
+        start: Option<usize>,
+        paren: bool,
+        list_tight: bool,
+        items: &[Item],
+        tight: bool,
+    ) {
+        let first = start.unwrap_or(1);
+        let last = first + items.len().saturating_sub(1);
         let num_w = last.to_string().len();
-        let delim = if list.delimiter == ListDelimType::Paren {
-            ')'
-        } else {
-            '.'
-        };
+        let delim = if paren { ')' } else { '.' };
         let bullet = ["•", "◦", "▪"][self.list_depth % 3];
         self.list_depth += 1;
-        for (i, item) in items.into_iter().enumerate() {
-            let (marker, style) = match &item.data().value {
-                NodeValue::TaskItem(task) if task.symbol.is_some() => {
-                    ("☑".to_string(), self.theme.task_done())
+        for (i, item) in items.iter().enumerate() {
+            let (marker, style) = match item.task {
+                Some(true) => ("☑".to_string(), self.theme.task_done()),
+                Some(false) => ("☐".to_string(), self.theme.bullet()),
+                None if start.is_some() => {
+                    (format!("{:>num_w$}{delim}", first + i), self.theme.bullet())
                 }
-                NodeValue::TaskItem(_) => ("☐".to_string(), self.theme.bullet()),
-                _ if list.list_type == ListType::Ordered => (
-                    format!("{:>num_w$}{delim}", list.start + i),
-                    self.theme.bullet(),
-                ),
-                _ => (bullet.to_string(), self.theme.bullet()),
+                None => (bullet.to_string(), self.theme.bullet()),
             };
             let indent = " ".repeat(wrap::width(&marker) + 1);
             self.push_prefix(
                 vec![Span::styled(marker, style), Span::raw(" ")],
                 vec![Span::raw(indent)],
             );
-            if item.first_child().is_none() {
+            if item.blocks.is_empty() {
                 self.emit(Vec::new());
             }
-            self.children(item, list.tight);
+            self.blocks(&item.blocks, list_tight);
             self.pop_prefix();
         }
         self.list_depth -= 1;
@@ -547,62 +536,30 @@ impl Renderer<'_> {
         start
     }
 
-    /// A paragraph of nothing but images (Markdown's or `<img>` tags,
-    /// each maybe a link): see [`Renderer::images`]. False if it has
-    /// anything else.
-    fn pictures(&mut self, node: Node<'_>) -> bool {
-        let mut images = Vec::new();
-        for child in node.children() {
-            match &child.data().value {
-                NodeValue::Image(_) => images.push(self.wanted(child)),
-                // A linked image, and nothing else in the link.
-                NodeValue::Link(_)
-                    if child.children().count() == 1
-                        && child
-                            .first_child()
-                            .is_some_and(|c| matches!(c.data().value, NodeValue::Image(_))) =>
-                {
-                    images.extend(child.first_child().map(|c| self.wanted(c)));
-                }
-                NodeValue::HtmlInline(tag) => match mdplus::html::inline_img(tag) {
-                    Some(img) => images.push(self.wanted_html(img)),
-                    None if mdplus::html::invisible(tag) => {}
-                    None => return false,
-                },
-                NodeValue::Text(t) if t.trim().is_empty() => {}
-                NodeValue::SoftBreak | NodeValue::LineBreak => {}
-                _ => return false,
-            }
-        }
-        self.images(images)
-    }
-
-    /// A Markdown image, to show.
-    fn wanted(&self, image: Node<'_>) -> Wanted {
-        let url = match &image.data().value {
-            NodeValue::Image(link) => link.url.clone(),
-            _ => String::new(),
+    /// A picture, to show, with its text for if it can't be.
+    fn wanted(&self, picture: &Picture) -> Wanted {
+        let image = Inline::Image {
+            url: picture.url.clone(),
+            alt: picture.alt.clone(),
+            style: mdplus::Style::default(),
+            tag: picture.tag,
         };
-        let mut alt = Vec::new();
-        self.inline(image, Style::default(), &mut alt);
         Wanted {
-            url,
-            size: (None, None),
-            alt,
+            url: picture.url.clone(),
+            size: (picture.width, picture.height),
+            alt: self.pieces(&[image], Style::default()),
         }
     }
 
     /// An `<img>` tag's image, to show.
     fn wanted_html(&self, img: mdplus::html::Img) -> Wanted {
-        let label = if img.alt.is_empty() {
-            "[image]".into()
-        } else {
-            format!("[image: {}]", img.alt)
-        };
         Wanted {
+            alt: vec![Piece::Text(
+                crate::html::image_label(&img.alt),
+                self.theme.key(),
+            )],
             url: img.src,
             size: (img.width, img.height),
-            alt: vec![Piece::Text(label, self.theme.key())],
         }
     }
 
@@ -723,8 +680,9 @@ impl Renderer<'_> {
     }
 
     /// YAML front matter as dimmed `key: value` lines.
-    fn front_matter(&mut self, text: &str, first: usize) {
-        for (n, line) in text.lines().enumerate() {
+    fn front_matter(&mut self, fm: &FrontMatter) {
+        let first = fm.lines.0 + 1;
+        for (n, line) in fm.text.lines().enumerate() {
             let line = expand_tabs(line.trim_end());
             if line.is_empty() || line == "---" {
                 continue;
@@ -742,7 +700,7 @@ impl Renderer<'_> {
         self.gap();
     }
 
-    fn footnote(&mut self, node: Node<'_>, name: &str) {
+    fn footnote(&mut self, name: &str, blocks: &[Block]) {
         if !self.footnotes {
             self.footnotes = true;
             let rule = "─".repeat(self.avail().min(20));
@@ -755,29 +713,28 @@ impl Renderer<'_> {
             vec![Span::styled(label, self.theme.key()), Span::raw(" ")],
             vec![Span::raw(indent)],
         );
-        self.children(node, false);
+        self.blocks(blocks, false);
         self.pop_prefix();
         self.gap();
     }
 
-    fn table(&mut self, node: Node<'_>, aligns: &[TableAlignment]) {
+    fn table(&mut self, aligns: &[Align], table_rows: &[Row]) {
         let ncols = aligns.len();
         if ncols == 0 {
             return;
         }
         let header_style = self.theme.table_header();
-        let rows: Vec<(bool, Vec<Vec<Piece>>)> = node
-            .children()
+        let rows: Vec<(bool, Vec<Vec<Piece>>)> = table_rows
+            .iter()
             .map(|row| {
-                let header = matches!(row.data().value, NodeValue::TableRow(ref r) if r.header);
-                let base = if header {
+                let base = if row.header {
                     header_style
                 } else {
                     Style::default()
                 };
-                let mut cells: Vec<_> = row.children().map(|c| self.inlines(c, base)).collect();
+                let mut cells: Vec<_> = row.cells.iter().map(|c| self.pieces(c, base)).collect();
                 cells.resize_with(ncols, Vec::new);
-                (header, cells)
+                (row.header, cells)
             })
             .collect();
 
@@ -811,10 +768,7 @@ impl Renderer<'_> {
             }
             vec![Span::styled(s, border)]
         };
-        let row_lines: Vec<usize> = node
-            .children()
-            .map(|row| row.data().sourcepos.start.line)
-            .collect();
+        let row_lines: Vec<usize> = table_rows.iter().map(|row| row.line).collect();
         // The border isn't the header's line.
         self.mark = None;
         self.emit(rule("┌", "┬", "┐"));
@@ -838,8 +792,8 @@ impl Renderer<'_> {
                     let line_w = wrap::spans_width(&line.spans);
                     let slack = widths[c].saturating_sub(line_w);
                     let left = match aligns[c] {
-                        TableAlignment::Center => slack / 2,
-                        TableAlignment::Right => slack,
+                        Align::Center => slack / 2,
+                        Align::Right => slack,
                         _ => 0,
                     };
                     let start = col + left + 1;
@@ -863,105 +817,97 @@ impl Renderer<'_> {
         self.emit(rule("└", "┴", "┘"));
     }
 
-    fn inlines(&self, node: Node<'_>, style: Style) -> Vec<Piece> {
+    /// Inline text as pieces to wrap, in the theme's styles over `base`.
+    fn pieces(&self, inlines: &[Inline], base: Style) -> Vec<Piece> {
+        let theme = self.theme;
         let mut out = Vec::new();
-        for child in node.children() {
-            self.inline(child, style, &mut out);
+        // The link being read: its target, its style, and where its text
+        // starts in `out`.
+        let mut link: Option<(&str, Style, usize)> = None;
+        for inline in inlines {
+            match inline {
+                Inline::Text(text, s) => out.push(Piece::Text(
+                    text.clone(),
+                    self.styled(*s, base, link.map(|l| l.1)),
+                )),
+                Inline::Break => out.push(Piece::Break),
+                Inline::LinkStart(id) => {
+                    let url = self.links.get(*id).map_or("", String::as_str);
+                    let style = if self.broken(url) {
+                        theme.broken_link()
+                    } else {
+                        theme.link()
+                    };
+                    out.push(Piece::LinkStart(*id as u32));
+                    link = Some((url, style, out.len()));
+                }
+                Inline::LinkEnd => {
+                    out.push(Piece::LinkEnd);
+                    let Some((url, _, start)) = link.take() else {
+                        continue;
+                    };
+                    let text: String = out[start..]
+                        .iter()
+                        .filter_map(|p| match p {
+                            Piece::Text(t, _) => Some(t.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    let shown = url.strip_prefix("mailto:").unwrap_or(url);
+                    if !url.is_empty() && !url.starts_with('#') && text != shown {
+                        out.push(Piece::Text(format!(" ({url})"), theme.dim()));
+                    }
+                }
+                // An `<img>` tag in a line of text: what it shows.
+                Inline::Image { alt, tag: true, .. } => {
+                    out.push(Piece::Text(crate::html::image_label(alt), theme.key()));
+                }
+                Inline::Image {
+                    url, alt, style, ..
+                } => {
+                    let style = self.styled(*style, base, link.map(|l| l.1));
+                    out.push(Piece::Text(
+                        crate::html::image_label(alt),
+                        style.patch(theme.key()),
+                    ));
+                    if !url.is_empty() {
+                        out.push(Piece::Text(format!(" ({url})"), theme.dim()));
+                    }
+                }
+                Inline::FootnoteRef(name) => {
+                    out.push(Piece::Text(format!("[{name}]"), theme.key()));
+                }
+            }
         }
         out
     }
 
-    fn inline(&self, node: Node<'_>, style: Style, out: &mut Vec<Piece>) {
-        // As for blocks: deep enough nesting could overflow the stack.
-        if self.inline_depth.get() >= MAX_DEPTH {
-            out.push(Piece::Text(mdplus::plain_text(node), style));
-            return;
-        }
-        self.inline_depth.set(self.inline_depth.get() + 1);
-        self.inline_inner(node, style, out);
-        self.inline_depth.set(self.inline_depth.get() - 1);
-    }
-
-    fn inline_inner(&self, node: Node<'_>, style: Style, out: &mut Vec<Piece>) {
+    /// A run of text's style: `base`, then what the run is.
+    fn styled(&self, s: mdplus::Style, base: Style, link: Option<Style>) -> Style {
         let theme = self.theme;
-        let styled = |m| theme.modifier(style, m);
-        let ast = node.data();
-        match &ast.value {
-            NodeValue::Text(text) => out.push(Piece::Text(text.to_string(), style)),
-            NodeValue::SoftBreak => out.push(Piece::Text(" ".into(), style)),
-            NodeValue::LineBreak => out.push(Piece::Break),
-            NodeValue::Code(code) => out.push(Piece::Text(
-                code.literal.clone(),
-                style.patch(theme.inline_code()),
-            )),
-            NodeValue::Math(math) => out.push(Piece::Text(
-                math.literal.clone(),
-                style.patch(theme.inline_code()),
-            )),
-            NodeValue::Emph(_) => self.inline_children(node, styled(Modifier::ITALIC), out),
-            NodeValue::Strong(_) => self.inline_children(node, styled(Modifier::BOLD), out),
-            NodeValue::Strikethrough(_) => {
-                self.inline_children(node, styled(Modifier::CROSSED_OUT), out)
-            }
-            NodeValue::Underline | NodeValue::Insert => {
-                self.inline_children(node, styled(Modifier::UNDERLINED), out)
-            }
-            NodeValue::Highlight => self.inline_children(node, styled(Modifier::REVERSED), out),
-            NodeValue::SpoileredText => self.inline_children(node, styled(Modifier::DIM), out),
-            NodeValue::Link(link) => {
-                let url = link.url.as_str();
-                let link_style = if self.broken(url) {
-                    theme.broken_link()
-                } else {
-                    theme.link()
-                };
-                let text_start = out.len();
-                out.push(Piece::LinkStart(self.add_link(url)));
-                self.inline_children(node, style.patch(link_style), out);
-                out.push(Piece::LinkEnd);
-                let text: String = out[text_start..]
-                    .iter()
-                    .filter_map(|p| match p {
-                        Piece::Text(t, _) => Some(t.as_str()),
-                        _ => None,
-                    })
-                    .collect();
-                let shown = url.strip_prefix("mailto:").unwrap_or(url);
-                if !url.is_empty() && !url.starts_with('#') && text != shown {
-                    out.push(Piece::Text(format!(" ({url})"), theme.dim()));
-                }
-            }
-            NodeValue::WikiLink(link) => {
-                out.push(Piece::LinkStart(self.add_link(&link.url)));
-                self.inline_children(node, style.patch(theme.link()), out);
-                out.push(Piece::LinkEnd);
-            }
-            NodeValue::Image(link) => {
-                let alt = mdplus::plain_text(node);
-                let label = if alt.is_empty() {
-                    "[image]".into()
-                } else {
-                    format!("[image: {alt}]")
-                };
-                out.push(Piece::Text(label, style.patch(theme.key())));
-                if !link.url.is_empty() {
-                    out.push(Piece::Text(format!(" ({})", link.url), theme.dim()));
-                }
-            }
-            NodeValue::FootnoteReference(r) => {
-                out.push(Piece::Text(format!("[{}]", r.name), theme.key()));
-            }
-            NodeValue::HtmlInline(html) => out.extend(crate::html::inline(html, theme)),
-            NodeValue::Raw(text) => out.push(Piece::Text(text.clone(), style)),
-            // Paragraphs inside description terms and anything else unexpected.
-            _ => self.inline_children(node, style, out),
+        let mut style = base;
+        if s.heading > 0 {
+            style = style.patch(theme.heading(s.heading));
         }
-    }
-
-    fn add_link(&self, url: &str) -> u32 {
-        let mut links = self.links.borrow_mut();
-        links.push(url.to_string());
-        (links.len() - 1) as u32
+        for (on, m) in [
+            (s.bold, Modifier::BOLD),
+            (s.italic, Modifier::ITALIC),
+            (s.strike, Modifier::CROSSED_OUT),
+            (s.underline, Modifier::UNDERLINED),
+            (s.highlight, Modifier::REVERSED),
+            (s.spoiler, Modifier::DIM),
+        ] {
+            if on {
+                style = theme.modifier(style, m);
+            }
+        }
+        if s.link {
+            style = style.patch(link.unwrap_or_else(|| theme.link()));
+        }
+        if s.code || s.math {
+            style = style.patch(theme.inline_code());
+        }
+        style
     }
 
     /// Whether `url` is a relative link to a file that isn't there.
@@ -971,12 +917,6 @@ impl Renderer<'_> {
             return false;
         };
         !path.is_empty() && !mdplus::links::local_target(base, self.site, &path).exists()
-    }
-
-    fn inline_children(&self, node: Node<'_>, style: Style, out: &mut Vec<Piece>) {
-        for child in node.children() {
-            self.inline(child, style, out);
-        }
     }
 }
 

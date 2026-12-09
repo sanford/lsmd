@@ -24,3 +24,6 @@ image = { workspace = true, optional = true }
 # mermaid-rs-renderer uses). Pinned: early and single-maintainer.
 mermaid-rs-renderer = { version = "=0.3.1", default-features = false, optional = true }
 resvg = { version = "0.47.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts"], optional = true }
+
+# Lints are its own, not a workspace's it's built in.
+[lints]

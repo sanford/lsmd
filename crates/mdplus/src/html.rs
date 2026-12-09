@@ -255,6 +255,7 @@ fn image(tag: &str) -> Inline {
         url: src,
         alt,
         style: Style::default(),
+        tag: true,
     }
 }
 

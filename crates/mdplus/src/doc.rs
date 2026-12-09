@@ -29,10 +29,11 @@ pub struct Document {
 /// The `---` header: `key: value` lines.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FrontMatter {
-    /// Its text, without the `---` lines.
+    /// Its text, between the `---` lines.
     pub text: String,
-    /// The 1-based source line of its first line of text.
-    pub line: usize,
+    /// The 1-based source lines (first, last) it came from, `---` lines
+    /// and all; its text starts on the line after the first.
+    pub lines: (usize, usize),
 }
 
 impl FrontMatter {
@@ -107,14 +108,27 @@ pub enum BlockKind {
         /// The header row first.
         rows: Vec<Row>,
     },
-    /// A paragraph of nothing but pictures (each maybe a link).
-    Pictures(Vec<Picture>),
+    /// A paragraph of nothing but pictures (each maybe a link), and the
+    /// paragraph as text, for a renderer that can't show them.
+    Pictures {
+        pictures: Vec<Picture>,
+        text: Vec<Inline>,
+    },
     Footnote {
         name: String,
         blocks: Vec<Block>,
     },
-    /// A term, then what it means.
-    Definitions(Vec<(Vec<Inline>, Vec<Block>)>),
+    Definitions(Vec<Definition>),
+}
+
+/// A term, and what it means.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Definition {
+    /// `None` for more of what the term before it means.
+    pub term: Option<Vec<Inline>>,
+    /// The term's 1-based source line.
+    pub line: usize,
+    pub details: Vec<Block>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -160,6 +174,8 @@ pub struct Picture {
     /// The size an `<img>` tag asks for, in pixels.
     pub width: Option<u32>,
     pub height: Option<u32>,
+    /// It's an `<img>` tag.
+    pub tag: bool,
 }
 
 /// A run of inline text, or a mark in it.
@@ -172,10 +188,12 @@ pub enum Inline {
     LinkStart(usize),
     LinkEnd,
     /// A picture in a line of text, which a renderer may show as its alt.
+    /// `tag`: it's an `<img>` tag.
     Image {
         url: String,
         alt: String,
         style: Style,
+        tag: bool,
     },
     /// `[^name]`.
     FootnoteRef(String),
@@ -299,16 +317,23 @@ impl Reader {
         let ast = node.data();
         Some(match &ast.value {
             NodeValue::FrontMatter(text) => {
-                let body: Vec<&str> = text.lines().filter(|l| l.trim_end() != "---").collect();
-                let text = body.join("\n").trim_matches('\n').to_string();
+                // Past the opening `---`, up to the closing one.
+                let body: Vec<&str> = text
+                    .lines()
+                    .skip(1)
+                    .take_while(|l| l.trim_end() != "---")
+                    .collect();
                 self.doc.front_matter = Some(FrontMatter {
-                    text,
-                    line: ast.sourcepos.start.line + 1,
+                    text: body.join("\n"),
+                    lines: (ast.sourcepos.start.line, ast.sourcepos.end.line),
                 });
                 return None;
             }
             NodeValue::Paragraph => match self.pictures(node) {
-                Some(pictures) => BlockKind::Pictures(pictures),
+                Some(pictures) => BlockKind::Pictures {
+                    pictures,
+                    text: self.inlines(node),
+                },
                 None => BlockKind::Paragraph(self.inlines(node)),
             },
             NodeValue::Heading(h) => {
@@ -401,18 +426,26 @@ impl Reader {
             NodeValue::DescriptionList => {
                 let mut defs = Vec::new();
                 for item in node.children() {
-                    let mut term = Vec::new();
+                    let mut term = None;
+                    let mut line = item.data().sourcepos.start.line;
                     let mut details = Vec::new();
                     for part in item.children() {
                         match part.data().value {
-                            NodeValue::DescriptionTerm => term = self.inlines(part),
+                            NodeValue::DescriptionTerm => {
+                                term = Some(self.inlines(part));
+                                line = part.data().sourcepos.start.line;
+                            }
                             NodeValue::DescriptionDetails => {
                                 details.extend(self.blocks(part));
                             }
                             _ => {}
                         }
                     }
-                    defs.push((term, details));
+                    defs.push(Definition {
+                        term,
+                        line,
+                        details,
+                    });
                 }
                 BlockKind::Definitions(defs)
             }
@@ -436,6 +469,7 @@ impl Reader {
                     alt: plain_text(child),
                     width: None,
                     height: None,
+                    tag: false,
                 }),
                 // A linked image, and nothing else in the link.
                 NodeValue::Link(_) if child.children().count() == 1 => {
@@ -448,6 +482,7 @@ impl Reader {
                         alt: plain_text(image),
                         width: None,
                         height: None,
+                        tag: false,
                     });
                 }
                 NodeValue::HtmlInline(tag) => match crate::html::inline_img(tag) {
@@ -456,6 +491,7 @@ impl Reader {
                         alt: img.alt,
                         width: img.width,
                         height: img.height,
+                        tag: true,
                     }),
                     None if crate::html::invisible(tag) => {}
                     None => return None,
@@ -527,6 +563,7 @@ impl Reader {
                 url: link.url.clone(),
                 alt: plain_text(node),
                 style,
+                tag: false,
             }),
             NodeValue::FootnoteReference(r) => out.push(Inline::FootnoteRef(r.name.clone())),
             NodeValue::HtmlInline(html) => out.extend(crate::html::inline(html)),
@@ -563,7 +600,8 @@ mod tests {
         let fm = doc.front_matter.as_ref().unwrap();
         assert_eq!(fm.get("type"), Some("bookmark"));
         assert_eq!(fm.get("url"), Some("https://x.io/"));
-        assert_eq!(fm.line, 2);
+        assert_eq!(fm.lines, (1, 5));
+        assert_eq!(fm.text.lines().next(), Some("supercapture: note"));
         assert_eq!(doc.links, ["list.md"]);
         let kinds: Vec<_> = doc.blocks.iter().map(|b| (b.lines, &b.kind)).collect();
         let italic = Style {
@@ -659,7 +697,7 @@ mod tests {
             ..Style::default()
         };
         assert_eq!(rows[1].cells[1], [text(code, "2")]);
-        let BlockKind::Pictures(pictures) = &doc.blocks[2].kind else {
+        let BlockKind::Pictures { pictures, .. } = &doc.blocks[2].kind else {
             panic!("{:?}", doc.blocks[2])
         };
         assert_eq!(
