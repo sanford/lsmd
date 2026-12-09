@@ -12,18 +12,10 @@ categories = ["command-line-utilities", "text-processing"]
 # .cargo/config.toml only applies to builds from the repo anyway.
 exclude = ["docs/", ".github/", ".cargo/", "run.sh", "run.ps1"]
 
-[workspace]
-members = ["crates/mdplus"]
-
-# Shared with mdplus, so both use one copy.
-[workspace.dependencies]
-comrak = { version = "1.1.0", default-features = false }
-syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy", "dump-load"] }
-two-face = { version = "0.5.2", default-features = false, features = ["syntect-fancy"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-
 [dependencies]
-mdplus = { path = "crates/mdplus", version = "0.1.0" }
+# The document model, its own crate (MPL-2.0). From ../mdplus until it's
+# published.
+mdplus = { path = "../mdplus", version = "0.1.0" }
 # Only to turn on use-dev-tty: without it, macOS can't read keys from the
 # terminal when the document comes in on stdin. Keep in step with ratatui's.
 crossterm = { version = "0.29.0", features = ["use-dev-tty"] }
@@ -31,11 +23,11 @@ clap = { version = "4.6.7", features = ["derive"] }
 # --completions and --man.
 clap_complete = "4.6.11"
 clap_mangen = "0.3.3"
-comrak.workspace = true
+comrak = { version = "1.1.0", default-features = false }
 ignore = "0.4.33"
 nucleo-matcher = "0.3.1"
 ratatui = "0.30.2"
-syntect.workspace = true
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy", "dump-load"] }
 terminal-colorsaurus = "1.0.3"
 unicode-segmentation = "1.13.3"
 unicode-width = "0.2.2"
@@ -47,7 +39,7 @@ toml = "1.1.6"
 # Pinned: new and single-maintainer, so updates get read before they land.
 omarchy-themes = "=0.1.0"
 ratatui-image = { version = "11.1.0", default-features = false, features = ["crossterm"] }
-image.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # For the terminal picture protocols.
 base64 = "0.22"
 
