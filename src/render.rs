@@ -135,7 +135,7 @@ fn render_with(
     Rendered {
         lines: r.out,
         headings: r.headings,
-        links: doc.links.clone(),
+        links: link_targets(&doc.links, base),
         code_blocks: r.code_blocks,
         figures: r.figures,
         big: r.big,
@@ -148,6 +148,31 @@ struct Prefix {
     first: Vec<Span<'static>>,
     rest: Vec<Span<'static>>,
     used: bool,
+}
+
+/// Where each link goes: its address, or for a wiki link the note it
+/// names, found by name under the note's repository or home folder, as
+/// Obsidian finds it in the vault (empty if it isn't there).
+fn link_targets(links: &[mdplus::Link], base: Option<&Path>) -> Vec<String> {
+    let mut index = None;
+    links
+        .iter()
+        .map(|l| {
+            if !l.wiki {
+                return l.url.clone();
+            }
+            let Some(base) = base else {
+                return String::new();
+            };
+            let index = index.get_or_insert_with(|| {
+                mdplus::links::WikiIndex::build(&mdplus::links::root_for(&base.join("_")))
+            });
+            index
+                .resolve(&l.url)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
+        .collect()
 }
 
 struct Renderer<'t> {
@@ -170,7 +195,7 @@ struct Renderer<'t> {
     /// Where links starting with `/` start from: see `files::site_root`.
     site: Option<&'t Path>,
     /// The document's link targets.
-    links: &'t [String],
+    links: &'t [mdplus::Link],
     headings: Vec<Heading>,
     code_blocks: Vec<CodeBlock>,
     figures: Vec<Figure>,
@@ -284,13 +309,15 @@ impl Renderer<'_> {
         self.mark = Some(block.lines.0);
         match &block.kind {
             BlockKind::Paragraph(text) => self.paragraph(text, tight),
-            BlockKind::Pictures { pictures, text } => {
+            BlockKind::Pictures { pictures, text, .. } => {
                 let wanted = pictures.iter().map(|p| self.wanted(p)).collect();
                 if !self.images(wanted) {
                     self.paragraph(text, tight);
                 }
             }
-            BlockKind::Heading { level, text, slug } => self.heading(*level, text, slug),
+            BlockKind::Heading {
+                level, text, slug, ..
+            } => self.heading(*level, text, slug),
             BlockKind::Quote(blocks) => {
                 let bar = Span::styled("│ ", self.theme.quote());
                 self.push_prefix(vec![bar.clone()], vec![bar]);
@@ -302,12 +329,14 @@ impl Renderer<'_> {
                 kind,
                 title,
                 blocks,
+                ..
             } => self.alert(*kind, title, blocks),
             BlockKind::List {
                 start,
                 paren,
                 tight: list_tight,
                 items,
+                ..
             } => self.list(*start, *paren, *list_tight, items, tight),
             BlockKind::Code {
                 info, text, first, ..
@@ -325,17 +354,37 @@ impl Renderer<'_> {
                 self.emit(vec![Span::styled(rule, self.theme.dim())]);
                 self.gap();
             }
-            BlockKind::Table { align, rows } => {
+            BlockKind::Table { align, rows, .. } => {
                 self.table(align, rows);
                 self.gap();
             }
-            BlockKind::Footnote { name, blocks } => self.footnote(name, blocks),
+            BlockKind::Footnote { name, blocks, .. } => self.footnote(name, blocks),
+            // Display math, as its source, the way inline math reads.
+            BlockKind::Math(source) => {
+                let mut math = mdplus::Style::default();
+                math.math = true;
+                self.paragraph(&[Inline::Text(source.clone(), math)], tight);
+            }
+            // Open: the terminal has nothing to click to open it.
+            BlockKind::Details {
+                summary, blocks, ..
+            } => {
+                let bold = self.theme.modifier(Style::default(), Modifier::BOLD);
+                let pieces = self.pieces(summary, bold);
+                if !pieces.is_empty() {
+                    self.para(&pieces);
+                    self.gap();
+                }
+                self.blocks(blocks, false);
+            }
             BlockKind::Definitions(defs) => {
                 for def in defs {
                     self.definition(def);
                 }
                 self.gap();
             }
+            // Kinds of block added later: nothing.
+            _ => {}
         }
     }
 
@@ -407,18 +456,20 @@ impl Renderer<'_> {
         self.gap();
     }
 
-    fn alert(&mut self, kind: Alert, title: &str, blocks: &[Block]) {
-        let style = self.theme.alert(match kind {
-            Alert::Note => AlertType::Note,
+    fn alert(&mut self, kind: Alert, title: &[Inline], blocks: &[Block]) {
+        // In the color of the GitHub kind it's nearest.
+        let style = self.theme.alert(match kind.github() {
             Alert::Tip => AlertType::Tip,
             Alert::Important => AlertType::Important,
             Alert::Warning => AlertType::Warning,
             Alert::Caution => AlertType::Caution,
+            _ => AlertType::Note,
         });
         let bar = Span::styled("│ ", style);
         self.push_prefix(vec![bar.clone()], vec![bar]);
         let title_style = self.theme.modifier(style, Modifier::BOLD);
-        self.para(&[Piece::Text(title.to_string(), title_style)]);
+        let title = self.pieces(title, title_style);
+        self.para(&title);
         self.blocks(blocks, false);
         self.pop_prefix();
         self.gap();
@@ -538,17 +589,26 @@ impl Renderer<'_> {
 
     /// A picture, to show, with its text for if it can't be.
     fn wanted(&self, picture: &Picture) -> Wanted {
-        let image = Inline::Image {
-            url: picture.url.clone(),
-            alt: picture.alt.clone(),
-            style: mdplus::Style::default(),
-            tag: picture.tag,
-        };
         Wanted {
             url: picture.url.clone(),
             size: (picture.width, picture.height),
-            alt: self.pieces(&[image], Style::default()),
+            alt: self.image_pieces(picture, Style::default()),
         }
+    }
+
+    /// A picture that isn't shown, as text: `[image: alt] (url)`.
+    fn image_pieces(&self, picture: &Picture, style: Style) -> Vec<Piece> {
+        let theme = self.theme;
+        let label = crate::html::image_label(&picture.alt);
+        // An `<img>` tag: what it shows.
+        if picture.tag {
+            return vec![Piece::Text(label, theme.key())];
+        }
+        let mut out = vec![Piece::Text(label, style.patch(theme.key()))];
+        if !picture.url.is_empty() {
+            out.push(Piece::Text(format!(" ({})", picture.url), theme.dim()));
+        }
+        out
     }
 
     /// An `<img>` tag's image, to show.
@@ -832,7 +892,11 @@ impl Renderer<'_> {
                 )),
                 Inline::Break => out.push(Piece::Break),
                 Inline::LinkStart(id) => {
-                    let url = self.links.get(*id).map_or("", String::as_str);
+                    let found = self.links.get(*id);
+                    // A wiki link names a note anywhere in the vault: not
+                    // looked for, and its target not shown.
+                    let wiki = found.is_some_and(|l| l.wiki);
+                    let url = found.filter(|_| !wiki).map_or("", |l| l.url.as_str());
                     let style = if self.broken(url) {
                         theme.broken_link()
                     } else {
@@ -858,25 +922,14 @@ impl Renderer<'_> {
                         out.push(Piece::Text(format!(" ({url})"), theme.dim()));
                     }
                 }
-                // An `<img>` tag in a line of text: what it shows.
-                Inline::Image { alt, tag: true, .. } => {
-                    out.push(Piece::Text(crate::html::image_label(alt), theme.key()));
-                }
-                Inline::Image {
-                    url, alt, style, ..
-                } => {
+                Inline::Image { picture, style, .. } => {
                     let style = self.styled(*style, base, link.map(|l| l.1));
-                    out.push(Piece::Text(
-                        crate::html::image_label(alt),
-                        style.patch(theme.key()),
-                    ));
-                    if !url.is_empty() {
-                        out.push(Piece::Text(format!(" ({url})"), theme.dim()));
-                    }
+                    out.extend(self.image_pieces(picture, style));
                 }
                 Inline::FootnoteRef(name) => {
                     out.push(Piece::Text(format!("[{name}]"), theme.key()));
                 }
+                _ => {}
             }
         }
         out

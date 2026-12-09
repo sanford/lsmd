@@ -17,7 +17,7 @@ fn piece(inline: Inline, theme: &Theme) -> Option<Piece> {
     Some(match inline {
         Inline::Text(text, style) => Piece::Text(text, styled(style, theme)),
         Inline::Break => Piece::Break,
-        Inline::Image { alt, .. } => Piece::Text(image_label(&alt), theme.key()),
+        Inline::Image { picture, .. } => Piece::Text(image_label(&picture.alt), theme.key()),
         _ => return None,
     })
 }
