@@ -15,7 +15,6 @@ use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::sliced::{SignedPosition, SlicedImage, SlicedProtocol};
 use std::num::NonZeroU16;
 use std::sync::OnceLock;
-use std::time::Duration;
 
 /// The most rows a picture may take.
 pub const MAX_ROWS: usize = 40;
@@ -46,7 +45,7 @@ pub fn picker() -> Option<Picker> {
         return None;
     }
     let mut picker = Picker::from_query_stdio_with_options(QueryStdioOptions {
-        timeout: Duration::from_millis(250),
+        timeout_ms: 250,
         ..QueryStdioOptions::default()
     })
     .ok()?;
