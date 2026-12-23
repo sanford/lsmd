@@ -32,16 +32,21 @@ impl App {
     }
 
     /// Shows the search's results, once they're in.
-    pub(super) fn receive_grep(&mut self) {
-        let Some((rx, _)) = &self.grep else { return };
-        let Ok(hits) = rx.try_recv() else { return };
+    pub(super) fn receive_grep(&mut self) -> bool {
+        let Some((rx, _)) = &self.grep else {
+            return false;
+        };
+        let Ok(hits) = rx.try_recv() else {
+            return false;
+        };
         let (_, query) = self.grep.take().unwrap();
         self.flash = None;
         if hits.is_empty() {
             self.flash = Some(format!("No matches for “{query}”"));
-            return;
+            return true;
         }
         self.prompt = Some(super::nav::Prompt::Pick(results(hits, &query)));
+        true
     }
 }
 

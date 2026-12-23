@@ -73,7 +73,7 @@ impl App {
 
     /// Starts the search once typing has stopped, and takes in what it
     /// found.
-    pub(super) fn receive_found(&mut self) {
+    pub(super) fn receive_found(&mut self) -> bool {
         let text = &mut self.text_search;
         if text.due.is_some_and(|due| Instant::now() >= due) {
             text.due = None;
@@ -89,12 +89,16 @@ impl App {
             self.text_search.running = Some((rx, stop));
         }
         let text = &mut self.text_search;
-        let Some((rx, _)) = &text.running else { return };
-        if let Ok(found) = rx.try_recv() {
-            text.running = None;
-            text.found = Some(found);
-            self.refresh();
-        }
+        let Some((rx, _)) = &text.running else {
+            return false;
+        };
+        let Ok(found) = rx.try_recv() else {
+            return false;
+        };
+        text.running = None;
+        text.found = Some(found);
+        self.refresh();
+        true
     }
 
     /// The rows for files in `order` found by their text and not in

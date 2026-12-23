@@ -2,15 +2,38 @@
 
 use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 pub struct Watch {
     debouncer: Debouncer<RecommendedWatcher>,
     rx: Receiver<DebounceEventResult>,
     /// What's watched: folders, and whether their subfolders are too.
     watched: Vec<(PathBuf, bool)>,
+    /// Each file that's changed, as it was then.
+    seen: HashMap<PathBuf, Option<Stamp>>,
+}
+
+/// What tells one state of a file from another: when it was written, its
+/// size, and where there are such things, its inode and when that changed.
+#[derive(PartialEq, Eq)]
+struct Stamp(Option<SystemTime>, u64, (u64, i64, i64));
+
+impl Stamp {
+    /// `None` if there's no file.
+    fn of(path: &Path) -> Option<Stamp> {
+        let meta = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        let inode = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.ino(), meta.ctime(), meta.ctime_nsec())
+        };
+        #[cfg(not(unix))]
+        let inode = (0, 0, 0);
+        Some(Stamp(meta.modified().ok(), meta.len(), inode))
+    }
 }
 
 impl Watch {
@@ -23,6 +46,7 @@ impl Watch {
             debouncer,
             rx,
             watched: Vec::new(),
+            seen: HashMap::new(),
         })
     }
 
@@ -66,17 +90,30 @@ impl Watch {
         })
     }
 
-    /// The paths that have changed since last asked, each once.
-    pub fn changed(&self) -> Vec<PathBuf> {
+    /// The Markdown files that have changed since last asked, each once.
+    ///
+    /// Linux tells of files being opened and read too, and reloading a
+    /// document reads it: taken for changes, those would have it reloaded
+    /// for ever. So a file only counts if it isn't as it last was.
+    pub fn changed(&mut self) -> Vec<PathBuf> {
         let mut paths: Vec<PathBuf> = self
             .rx
             .try_iter()
             .filter_map(Result::ok)
             .flatten()
             .map(|e| e.path)
+            .filter(|p| crate::files::is_markdown(p))
             .collect();
         paths.sort();
         paths.dedup();
+        paths.retain(|p| {
+            let now = Stamp::of(p);
+            let same = self.seen.get(p).is_some_and(|was| *was == now);
+            if !same {
+                self.seen.insert(p.clone(), now);
+            }
+            !same
+        });
         paths
     }
 }
@@ -120,6 +157,19 @@ mod tests {
             });
             assert!(saw, "missed the save of {text:?}");
         }
+        // Reading it isn't a change.
+        std::thread::sleep(Duration::from_millis(300));
+        w.changed();
+        std::fs::read(&file).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(w.changed().is_empty());
+        // Nor is it one twice when it goes.
+        std::fs::remove_file(&file).unwrap();
+        let saw = (0..40).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            w.changed().contains(&file)
+        });
+        assert!(saw, "missed it going");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

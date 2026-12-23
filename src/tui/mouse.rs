@@ -158,16 +158,19 @@ impl App {
     }
 
     /// While a drag's held past the edge of the text, scrolls on. The
-    /// terminal only says when the mouse moves, so this is on a timer.
-    pub(super) fn drag_on(&mut self) {
-        let Some((x, y)) = self.drag_edge else { return };
+    /// terminal only says when the mouse moves, so this is on a timer. Returns whether it did.
+    pub(super) fn drag_on(&mut self) -> bool {
+        let Some((x, y)) = self.drag_edge else {
+            return false;
+        };
         if let Some(doc) = self.current()
             && doc.drag_scroll(y)
         {
             doc.drag(x, y);
-        } else {
-            self.drag_edge = None;
+            return true;
         }
+        self.drag_edge = None;
+        false
     }
 
     /// A click on the document gives its side the keyboard, and follows a

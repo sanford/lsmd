@@ -43,6 +43,10 @@ const WIDE: u16 = 80;
 
 /// How long pictures wait after moving before they're drawn in full.
 const FIGURE_SETTLE: Duration = Duration::from_millis(150);
+
+/// How long the screen's left with nothing new, before it's drawn again to
+/// keep up "5m ago" and the like.
+const REDRAW: Duration = Duration::from_secs(60);
 /// The most pictures kept ready to draw.
 const MAX_DRAWN: usize = 32;
 
@@ -433,11 +437,20 @@ impl App {
         // The mouse moves faster than the screen can be drawn: take in all
         // it's done before drawing, so that a selection keeps up with it.
         let mut moving = false;
+        // Something's changed since the screen was last drawn. It's left
+        // alone otherwise: waking to look for news isn't news.
+        let mut stale = true;
+        let mut drawn = Instant::now();
         loop {
             if !std::mem::take(&mut moving) || !event::poll(Duration::ZERO)? {
-                self.receive();
-                self.preview_theme();
-                self.frame(terminal)?;
+                stale |= self.receive();
+                // Pictures getting their detail back, and the files' ages.
+                stale |= self.figure_moving || drawn.elapsed() >= REDRAW;
+                if std::mem::take(&mut stale) {
+                    self.preview_theme();
+                    self.frame(terminal)?;
+                    drawn = Instant::now();
+                }
             }
             // While scanning or indexing, wake up now and then to show
             // what's new.
@@ -451,7 +464,7 @@ impl App {
                 Duration::from_secs(60)
             };
             if !event::poll(wait)? {
-                self.drag_on();
+                stale |= self.drag_on();
                 continue;
             }
             let key = match event::read()? {
@@ -463,10 +476,16 @@ impl App {
                         self.flash = None;
                     }
                     self.mouse(m);
+                    stale |= m.kind != MouseEventKind::Moved;
                     continue;
                 }
-                _ => continue, // Resizes redraw at the top of the loop.
+                _ => {
+                    // Resizes redraw at the top of the loop.
+                    stale = true;
+                    continue;
+                }
             };
+            stale = true;
             if key.kind == KeyEventKind::Press && self.key(key) {
                 return Ok(());
             }
@@ -536,13 +555,14 @@ impl App {
     }
 
     /// Takes in files the scan has found since last time, and the link
-    /// index when it's ready.
-    fn receive(&mut self) {
-        self.reload();
-        self.restyle();
-        self.receive_grep();
-        self.receive_found();
+    /// index when it's ready. Returns whether there was anything, to draw.
+    fn receive(&mut self) -> bool {
+        let mut news = self.reload();
+        news |= self.restyle();
+        news |= self.receive_grep();
+        news |= self.receive_found();
         if crate::picture::take_news() {
+            news = true;
             let text = self.text.iter_mut().map(|(_, doc)| doc);
             for doc in self.docs.values_mut().chain(text) {
                 doc.relayout();
@@ -553,8 +573,9 @@ impl App {
         {
             self.index = Some(index);
             self.indexing = None;
+            news = true;
         }
-        let Some(rx) = &self.scan else { return };
+        let Some(rx) = &self.scan else { return news };
         let mut changed = false;
         loop {
             match rx.try_recv() {
@@ -589,6 +610,7 @@ impl App {
             // say) mustn't keep the selection from following the user.
             self.want = None;
         }
+        news || changed
     }
 
     /// The selected file (`None` on a folder or `..`).
@@ -754,12 +776,13 @@ impl App {
     }
 
     /// Switches to the Omarchy theme's new colors, if it has changed.
-    fn restyle(&mut self) {
+    fn restyle(&mut self) -> bool {
         let Some(palette) = self.follow.as_ref().and_then(Follow::changed) else {
-            return;
+            return false;
         };
         // Following is only on with color.
         self.set_theme(Rc::new(Theme::new(Mode::Auto, true, Some(&palette))));
+        true
     }
 
     fn set_theme(&mut self, theme: Rc<Theme>) {
@@ -772,12 +795,16 @@ impl App {
 
     /// Catches up with files that have changed: open documents re-render
     /// in place, and the file list and link index follow.
-    fn reload(&mut self) {
-        let Some(watch) = &self.watch else { return };
+    /// Returns whether any have.
+    fn reload(&mut self) -> bool {
+        let Some(watch) = &mut self.watch else {
+            return false;
+        };
         let changed = watch.changed();
+        let any = !changed.is_empty();
         let mut list_changed = false;
         let mut index_changed = false;
-        for path in changed.into_iter().filter(|p| files::is_markdown(p)) {
+        for path in changed {
             let exists = path.is_file();
             if let Some(doc) = self.docs.get_mut(&path)
                 && exists
@@ -823,6 +850,7 @@ impl App {
         if list_changed {
             self.refresh();
         }
+        any
     }
 
     /// The document on screen: the one being read, or else the selected one.
