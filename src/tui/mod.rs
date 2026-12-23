@@ -15,11 +15,11 @@ mod tree;
 use crate::doc::{Doc, Side, SourceSide, Split};
 use crate::editor;
 use crate::files::{self, Entry};
-use crate::index::{self, Index};
 use crate::omarchy::Follow;
 use crate::theme::{Choice, Mode, Theme};
 use crate::watch::Watch;
 use crate::wrap;
+use mdplus::folder::index::{self, Index};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use ratatui::crossterm::event::{
@@ -310,7 +310,7 @@ struct App {
     /// The mouse is in use.
     mouse_on: bool,
     /// A search of every file under way, and its query.
-    grep: Option<(Receiver<Vec<crate::grep::Hit>>, String)>,
+    grep: Option<(Receiver<Vec<mdplus::folder::search::Hit>>, String)>,
     /// Filtering, the search of the files' text.
     text_search: found::TextSearch,
     /// How the terminal draws pictures, if it can.
@@ -596,7 +596,11 @@ impl App {
                         self.filter_changed();
                     }
                     if let Some(root) = &self.root {
-                        self.indexing = Some(index::build(root, self.files.clone()));
+                        self.indexing = Some(index::build(
+                            root,
+                            self.files.clone(),
+                            files::index_dir().as_deref(),
+                        ));
                     }
                     break;
                 }

@@ -2,8 +2,8 @@
 
 use super::App;
 use super::picker::{Picker, Row, Target};
-use crate::grep::{self, Hit};
 use crate::wrap;
+use mdplus::folder::search::{self as grep, Hit};
 use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
 

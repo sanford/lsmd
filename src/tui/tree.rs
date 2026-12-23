@@ -7,30 +7,17 @@
 use super::{App, Shown};
 use crate::files::Entry;
 use crate::wrap;
+pub use mdplus::folder::tree::Dir;
+use mdplus::folder::tree::{self, Row};
 use nucleo_matcher::pattern::Pattern;
 use nucleo_matcher::{Matcher, Utf32Str};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 /// While filtering, the most folders to show above the matching files.
 const MATCHING_DIRS: usize = 5;
-
-/// A folder's row.
-pub struct Dir {
-    /// Its path from the root, ending in `/`: what opens and closes it.
-    pub rel: String,
-    /// Its name, or the names of a chain of folders that each hold only
-    /// the next one: `web/components/`.
-    pub label: String,
-    pub depth: usize,
-    pub open: bool,
-    /// Files under it.
-    pub files: usize,
-    pub newest: Option<SystemTime>,
-}
 
 /// What's selected, to find again when the list changes.
 pub enum Pick {
@@ -39,55 +26,6 @@ pub enum Pick {
     File(PathBuf),
     /// A folder, by its path from the root, ending in `/`.
     Dir(String),
-}
-
-#[derive(Default)]
-struct Node {
-    /// By lowercased name, then name: the order they're listed in.
-    dirs: BTreeMap<(String, String), Node>,
-    /// Files directly in it, in the list's order.
-    files: Vec<usize>,
-    count: usize,
-    newest: Option<SystemTime>,
-}
-
-/// The tree's rows for `listed` (files below `scope`, already in order):
-/// its folders, then the files directly in `scope`. Folders in `open` show
-/// what's in them, or all of them with `all_open`.
-pub fn rows(
-    files: &[Entry],
-    listed: &[usize],
-    scope: &str,
-    all_open: bool,
-    open: &HashSet<String>,
-    by_time: bool,
-) -> Vec<Shown> {
-    let mut root = Node::default();
-    for &file in listed {
-        let e = &files[file];
-        let mut node = &mut root;
-        let dirs = e.rel[scope.len()..].rsplit_once('/').map_or("", |(d, _)| d);
-        for name in dirs.split('/').filter(|n| !n.is_empty()) {
-            node.count += 1;
-            node.newest = node.newest.max(e.modified);
-            node = node
-                .dirs
-                .entry((name.to_lowercase(), name.to_string()))
-                .or_default();
-        }
-        node.count += 1;
-        node.newest = node.newest.max(e.modified);
-        node.files.push(file);
-    }
-    let mut out = Vec::new();
-    let tree = Tree {
-        files,
-        all_open,
-        open,
-        by_time,
-    };
-    tree.flatten(&root, scope, 0, &mut out);
-    out
 }
 
 /// The list for `scope`, unfiltered: its folders and the files directly
@@ -99,22 +37,20 @@ pub fn listing(
     open: &HashSet<String>,
     by_time: bool,
 ) -> Vec<Shown> {
-    let mut out = rows(files, listed, scope, false, open, by_time);
-    let mut nested = listed
-        .iter()
-        .filter(|&&i| files[i].rel[scope.len()..].contains('/'))
-        .peekable();
-    if nested.peek().is_some() {
-        out.push(Shown::Rule(""));
-    }
-    out.extend(nested.map(|&file| Shown::File {
-        file,
-        hits: Vec::new(),
-        from: scope.len(),
-        depth: 0,
-        found: 0,
-    }));
-    out
+    tree::listing(files, listed, scope, open, by_time)
+        .into_iter()
+        .map(|row| match row {
+            Row::Dir(d) => Shown::Dir(d),
+            Row::Rule => Shown::Rule(""),
+            Row::File { file, from, depth } => Shown::File {
+                file,
+                hits: Vec::new(),
+                from,
+                depth,
+                found: 0,
+            },
+        })
+        .collect()
 }
 
 /// While filtering: the folders below `scope` (as the tree shows them)
@@ -128,18 +64,10 @@ pub fn matching_dirs(
     matcher: &mut Matcher,
 ) -> Vec<(u32, Dir)> {
     let mut buf = Vec::new();
-    let mut found: Vec<(u32, Dir)> = rows(files, listed, scope, true, &HashSet::new(), by_time)
+    let mut found: Vec<(u32, Dir)> = tree::dirs(files, listed, scope, by_time)
         .into_iter()
-        .filter_map(|row| match row {
-            Shown::Dir(d) => Some(d),
-            _ => None,
-        })
-        .filter_map(|mut d| {
-            let path = &d.rel[scope.len()..];
-            let score = pattern.score(Utf32Str::new(path, &mut buf), matcher)?;
-            d.label = path.to_string();
-            d.depth = 0;
-            d.open = false;
+        .filter_map(|d| {
+            let score = pattern.score(Utf32Str::new(&d.label, &mut buf), matcher)?;
             Some((score, d))
         })
         .collect();
@@ -147,57 +75,6 @@ pub fn matching_dirs(
     found.sort_by_key(|(score, d)| (std::cmp::Reverse(*score), d.rel.matches('/').count()));
     found.truncate(MATCHING_DIRS);
     found
-}
-
-struct Tree<'a> {
-    files: &'a [Entry],
-    all_open: bool,
-    open: &'a HashSet<String>,
-    by_time: bool,
-}
-
-impl Tree<'_> {
-    /// Adds `node`'s rows: its folders first, then its files. `rel` is its
-    /// path from the root.
-    fn flatten(&self, node: &Node, rel: &str, depth: usize, out: &mut Vec<Shown>) {
-        let mut dirs: Vec<_> = node.dirs.iter().collect();
-        if self.by_time {
-            dirs.sort_by_key(|d| std::cmp::Reverse(d.1.newest));
-        }
-        for ((_, name), mut child) in dirs {
-            let mut label = format!("{name}/");
-            // Fold a chain of lone folders into one row.
-            while child.files.is_empty() && child.dirs.len() == 1 {
-                let ((_, name), only) = child.dirs.iter().next().unwrap();
-                label.push_str(name);
-                label.push('/');
-                child = only;
-            }
-            let dir_rel = format!("{rel}{label}");
-            let open = self.all_open || self.open.contains(&dir_rel);
-            out.push(Shown::Dir(Dir {
-                rel: dir_rel.clone(),
-                label,
-                depth,
-                open,
-                files: child.count,
-                newest: child.newest,
-            }));
-            if open {
-                self.flatten(child, &dir_rel, depth + 1, out);
-            }
-        }
-        for &file in &node.files {
-            let from = self.files[file].rel.rfind('/').map_or(0, |i| i + 1);
-            out.push(Shown::File {
-                file,
-                hits: Vec::new(),
-                from,
-                depth,
-                found: 0,
-            });
-        }
-    }
 }
 
 /// A folder's row: its name, the age of its newest file in the column
@@ -285,31 +162,7 @@ impl App {
     /// The folder above `scope`, the way the tree shows folders: past any
     /// that hold nothing but the one folder, since those fold into it.
     pub(super) fn parent_scope(&self, scope: &str) -> String {
-        let mut up = scope.trim_end_matches('/');
-        while let Some(i) = up.rfind('/') {
-            up = &up[..i];
-            let dir = format!("{up}/");
-            if !self.lone_folder(&dir) {
-                return dir;
-            }
-        }
-        String::new()
-    }
-
-    /// Whether `dir` holds no files of its own and just one folder.
-    fn lone_folder(&self, dir: &str) -> bool {
-        let mut only = None;
-        for e in &self.files {
-            let Some(rest) = e.rel.strip_prefix(dir) else {
-                continue;
-            };
-            match rest.split_once('/') {
-                None => return false,
-                Some((name, _)) if only.is_none_or(|o| o == name) => only = Some(name),
-                Some(_) => return false,
-            }
-        }
-        true
+        tree::parent(&self.files, scope)
     }
 
     pub(super) fn picked(&self) -> Option<Pick> {
@@ -471,27 +324,6 @@ mod tests {
             .collect()
     }
 
-    fn render(files: &[Entry], scope: &str, open: &[&str]) -> Vec<String> {
-        let open: HashSet<String> = open.iter().map(|s| s.to_string()).collect();
-        rows(files, &in_scope(files, scope), scope, false, &open, false)
-            .iter()
-            .map(|r| match r {
-                Shown::Dir(d) => format!(
-                    "{}{} {} ({})",
-                    "  ".repeat(d.depth),
-                    if d.open { "▾" } else { "▸" },
-                    d.label,
-                    d.files
-                ),
-                Shown::File {
-                    file, from, depth, ..
-                } => format!("{}{}", "  ".repeat(*depth), &files[*file].rel[*from..]),
-                Shown::Up(_) => "..".into(),
-                Shown::Rule(_) => "─".into(),
-            })
-            .collect()
-    }
-
     fn sample() -> Vec<Entry> {
         [
             "README.md",
@@ -502,27 +334,6 @@ mod tests {
         ]
         .map(entry)
         .into()
-    }
-
-    #[test]
-    fn folders_come_first_with_counts_and_lone_chains_fold() {
-        let files = sample();
-        assert_eq!(
-            render(&files, "", &[]),
-            ["▸ docs/ (3)", "▸ web/src/components/ (1)", "README.md"]
-        );
-        assert_eq!(
-            render(&files, "", &["docs/"]),
-            [
-                "▾ docs/ (3)",
-                "  ▸ api/ (2)",
-                "  a.md",
-                "▸ web/src/components/ (1)",
-                "README.md"
-            ]
-        );
-        // Inside a folder, paths start there.
-        assert_eq!(render(&files, "docs/", &[]), ["▸ api/ (2)", "a.md"]);
     }
 
     #[test]

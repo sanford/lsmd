@@ -4,7 +4,7 @@
 //! Selecting one shows its first match.
 
 use super::{App, Focus, Shown};
-use crate::grep;
+use mdplus::folder::search as grep;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;

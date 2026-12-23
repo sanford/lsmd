@@ -3,7 +3,8 @@
 
 use super::picker::{Picker, Row, Target};
 use super::{App, Focus};
-use crate::{files, index, wrap};
+use crate::{files, wrap};
+use mdplus::folder::index;
 use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
 use std::path::{Component, Path, PathBuf};

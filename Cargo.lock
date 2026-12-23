@@ -1209,7 +1209,6 @@ dependencies = [
  "clap_mangen",
  "comrak",
  "crossterm",
- "ignore",
  "image",
  "insta",
  "libc",
@@ -1220,7 +1219,6 @@ dependencies = [
  "ratatui",
  "ratatui-image",
  "serde",
- "serde_json",
  "syntect",
  "terminal-colorsaurus",
  "toml",
@@ -1240,14 +1238,17 @@ dependencies = [
 
 [[package]]
 name = "mdplus"
-version = "0.3.2"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5741defca10b30cb198e24b15fb64be861a1f50ac9c22fc16302b56fc8c64c08"
+checksum = "3581f71d9aac606523c6239389a5fcf32940ab65e0ebdbbe90dbfce0f2c705f0"
 dependencies = [
  "comrak",
+ "ignore",
  "image",
  "mermaid-rs-renderer",
  "resvg",
+ "serde",
+ "serde_json",
  "syntect",
  "two-face",
 ]
