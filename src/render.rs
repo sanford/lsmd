@@ -2,7 +2,7 @@
 
 use crate::highlight::{self, expand_tabs};
 use crate::theme::Theme;
-use crate::wrap::{self, LinkSpan, Piece, WLine};
+use crate::wrap::{self, Join, LinkSpan, Piece, WLine};
 use comrak::nodes::AlertType;
 use mdplus::{Alert, Align, Block, BlockKind, Definition, FrontMatter, Inline, Item, Picture, Row};
 use ratatui::style::{Modifier, Style};
@@ -22,6 +22,11 @@ pub struct RLine {
     pub line: Option<usize>,
     /// The links on this line, by column. Their ids index [`Rendered::links`].
     pub links: Vec<LinkSpan>,
+    /// The columns its text is in, for copying: without quote bars, the
+    /// indent of anything but a list item's first line, or code's padding.
+    pub text: (usize, usize),
+    /// How the text goes on from the line before.
+    pub join: Join,
 }
 
 /// A rendered document.
@@ -238,6 +243,8 @@ impl Renderer<'_> {
                 src: None,
                 line: None,
                 links: Vec::new(),
+                text: (0, 0),
+                join: Join::Line,
             });
         }
     }
@@ -245,7 +252,16 @@ impl Renderer<'_> {
     fn emit(&mut self, spans: Vec<Span<'static>>) {
         self.flush_gap();
         let mut line = Vec::new();
+        // The text starts after the prefixes; but on a line with a list
+        // marker, that and any indent are text too, and only bars aren't.
+        let marker = self.prefix.iter().any(|p| !p.used && p.first != p.rest);
+        let (mut col, mut start) = (0, 0);
         for p in &mut self.prefix {
+            col += wrap::spans_width(&p.rest);
+            let bar = p.first == p.rest && p.rest.iter().any(|s| !s.content.trim().is_empty());
+            if bar || !marker {
+                start = col;
+            }
             line.extend(if p.used {
                 p.rest.clone()
             } else {
@@ -261,12 +277,37 @@ impl Renderer<'_> {
             }
             span
         }));
+        let end = wrap::spans_width(&line);
         self.out.push(RLine {
             spans: line,
             src: self.src,
             line: self.mark.take(),
             links: Vec::new(),
+            text: (start, end),
+            join: Join::Line,
         });
+    }
+
+    /// Emits a line that isn't text: a border, or room for a picture.
+    fn emit_bare(&mut self, spans: Vec<Span<'static>>) {
+        self.emit(spans);
+        if let Some(out) = self.out.last_mut() {
+            out.text = (0, 0);
+            out.join = Join::Skip;
+        }
+    }
+
+    /// Emits a line of code: `width` columns of it, `pad` in; `wrapped` if
+    /// it's the rest of the line before.
+    fn emit_code(&mut self, spans: Vec<Span<'static>>, pad: usize, width: usize, wrapped: bool) {
+        let start = self.prefix_width() + pad;
+        self.emit(spans);
+        if let Some(out) = self.out.last_mut() {
+            out.text = (start, start + width);
+            if wrapped {
+                out.join = Join::Word;
+            }
+        }
     }
 
     fn prefix_width(&self) -> usize {
@@ -278,6 +319,7 @@ impl Renderer<'_> {
         let shift = self.prefix_width();
         self.emit(line.spans);
         if let Some(out) = self.out.last_mut() {
+            out.join = line.join;
             out.links = line
                 .links
                 .into_iter()
@@ -351,7 +393,7 @@ impl Renderer<'_> {
             BlockKind::Html(html) => self.html_block(html),
             BlockKind::Rule => {
                 let rule = "─".repeat(self.avail());
-                self.emit(vec![Span::styled(rule, self.theme.dim())]);
+                self.emit_bare(vec![Span::styled(rule, self.theme.dim())]);
                 self.gap();
             }
             BlockKind::Table { align, rows, .. } => {
@@ -445,13 +487,13 @@ impl Renderer<'_> {
             }
             self.emit_wrapped(line);
             if big {
-                self.emit(Vec::new());
+                self.emit_bare(Vec::new());
             }
         }
         if level <= 2 {
             let rule = if level == 1 { "═" } else { "─" };
             let w = if big { w * 2 } else { w };
-            self.emit(vec![Span::styled(rule.repeat(w), style)]);
+            self.emit_bare(vec![Span::styled(rule.repeat(w), style)]);
         }
         self.gap();
     }
@@ -582,7 +624,7 @@ impl Renderer<'_> {
             rows,
         });
         for _ in 0..rows {
-            self.emit(Vec::new());
+            self.emit_bare(Vec::new());
         }
         start
     }
@@ -685,9 +727,10 @@ impl Renderer<'_> {
                     } else {
                         format!("  {MORE} ")
                     })];
+                    let w = wrap::spans_width(&chunk);
                     spans.extend(chunk);
                     trim_end(&mut spans);
-                    self.emit(spans);
+                    self.emit_code(spans, 4, w, i > 0);
                 }
             }
             return;
@@ -700,7 +743,8 @@ impl Renderer<'_> {
         for (n, line) in lines.into_iter().enumerate() {
             self.mark = Some(first_line + n);
             for (i, chunk) in wrap::hard_wrap(line, inner).into_iter().enumerate() {
-                let mut pad = inner.saturating_sub(wrap::spans_width(&chunk)) + 1;
+                let w = wrap::spans_width(&chunk);
+                let mut pad = inner.saturating_sub(w) + 1;
                 let mut spans = vec![if i == 0 {
                     Span::styled(" ", base)
                 } else {
@@ -714,7 +758,7 @@ impl Renderer<'_> {
                     pad = 1;
                 }
                 spans.push(Span::styled(" ".repeat(pad), base));
-                self.emit(spans);
+                self.emit_code(spans, 1, w, i > 0);
                 first = false;
             }
         }
@@ -764,7 +808,7 @@ impl Renderer<'_> {
         if !self.footnotes {
             self.footnotes = true;
             let rule = "─".repeat(self.avail().min(20));
-            self.emit(vec![Span::styled(rule, self.theme.dim())]);
+            self.emit_bare(vec![Span::styled(rule, self.theme.dim())]);
             self.gap();
         }
         let label = format!("[{name}]");
@@ -831,7 +875,7 @@ impl Renderer<'_> {
         let row_lines: Vec<usize> = table_rows.iter().map(|row| row.line).collect();
         // The border isn't the header's line.
         self.mark = None;
-        self.emit(rule("┌", "┬", "┐"));
+        self.emit_bare(rule("┌", "┬", "┐"));
         let nrows = rows.len();
         for (r, (header, cells)) in rows.iter().enumerate() {
             self.mark = row_lines.get(r).copied();
@@ -843,6 +887,7 @@ impl Renderer<'_> {
             let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
             for i in 0..height {
                 let mut row = WLine {
+                    join: Join::Line,
                     spans: vec![Span::styled("│", border)],
                     links: Vec::new(),
                 };
@@ -871,10 +916,10 @@ impl Renderer<'_> {
                 self.emit_wrapped(row);
             }
             if *header && r + 1 < nrows {
-                self.emit(rule("├", "┼", "┤"));
+                self.emit_bare(rule("├", "┼", "┤"));
             }
         }
-        self.emit(rule("└", "┴", "┘"));
+        self.emit_bare(rule("└", "┴", "┘"));
     }
 
     /// Inline text as pieces to wrap, in the theme's styles over `base`.

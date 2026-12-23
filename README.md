@@ -150,7 +150,7 @@ Anywhere:
 
 Emacs keys work everywhere too: `Ctrl-N` `Ctrl-P` move down and up, `Ctrl-V` `Alt-V` a page, `Alt-<` `Alt->` to the ends, and `Ctrl-G` is `Esc`. In a document, `Ctrl-S` and `Ctrl-R` search forward and backward; while you type, they go to the next and previous match, and `Ctrl-S` on an empty search repeats the last one.
 
-The mouse works too: the wheel scrolls what's under it, the scrollbar and the outline jump where you click, clicking a file selects it and clicking again opens it, clicking the document or either side of the split view gives it the keyboard, clicking a link follows it, and dragging over the text copies what it covers, as Markdown. `--no-mouse` leaves the mouse to the terminal, so you can select text without holding a modifier key.
+The mouse works too: the wheel scrolls what's under it, the scrollbar and the outline jump where you click, clicking a file selects it and clicking again opens it, clicking the document or either side of the split view gives it the keyboard, and clicking a link follows it. Dragging over the text selects it and copies it when you let go; a double click copies a word, and a triple click a line (see [Copying](#copying)). `--no-mouse` leaves the mouse to the terminal, for its own text selection.
 
 ### Links between documents
 
@@ -167,11 +167,13 @@ As you read, the link you're reading by is highlighted, with where it goes in th
 - `c`: a code block. With more than one on screen, each gets a letter to type, like links do for `f`.
 - `s`: the section you're reading, the one the header names after `§`, with the sections under it.
 - `a`: the whole document.
-- `v`: pieces of it. `j` and `k` take in more or fewer paragraphs, list items, table rows or lines of code, and `c` or `Enter` copies them. What you take in all of, like a whole code block or list, comes with its fences and markers. Dragging over the text with the mouse does the same, copying when you let go.
+- `v`: pieces of it. `j` and `k` take in more or fewer paragraphs, list items, table rows or lines of code, and `c` or `Enter` copies them. What you take in all of, like a whole code block or list, comes with its fences and markers.
 - `l`: a link to the section, like `[Install](docs/setup.md#install)`, with the path from the folder you're browsing: for pasting into another document, or telling someone (or an agent) where to look.
 - `p` and `P`: the file's path, from the folder you're browsing or in full. In the list, the selected folder's.
 
 In the outline, `c` works the same, with `s` and `l` taking the heading you're on, so any section is two keys away.
+
+With the mouse, drag over any of the text to copy just that, as it's shown: wrapped lines are joined again, and quote bars and the like are left out. Drag past the top or bottom to scroll. For the Markdown, use `c`, or drag over the source in the split view (`S`).
 
 Copying uses the system clipboard (`pbcopy`, `wl-copy`, `xclip`, `xsel` or `clip`). Over SSH they ask your terminal to do the copying instead, with an OSC 52 escape sequence, so the text lands on your own machine. Most modern terminals support this; in tmux, it needs `set -g set-clipboard on`. macOS Terminal doesn't support it.
 

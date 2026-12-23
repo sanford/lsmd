@@ -7,6 +7,10 @@
 //! line number. A position is a fractional source line, so a 1-line table
 //! that renders as 10 lines, or a paragraph that wraps to 5, stays lined up.
 
+mod selection;
+
+pub use selection::Unit;
+
 use crate::highlight;
 use crate::render::{CodeBlock, Figure, Heading, RLine, render};
 use crate::theme::Theme;
@@ -116,6 +120,11 @@ pub struct Doc {
     /// Rendered lines shown selected, first and last, while choosing what
     /// to copy.
     pub selection: Option<(usize, usize)>,
+    /// Text selected with the mouse.
+    selected: Option<selection::Selected>,
+    /// Where the mouse went down on the text, until it's let go: the side,
+    /// line and column.
+    pressed: Option<(Side, usize, usize)>,
     /// Whether the reading band shows its link: only while the document
     /// has the keyboard.
     pub band: bool,
@@ -171,6 +180,8 @@ impl Doc {
             search: None,
             hints: Vec::new(),
             selection: None,
+            selected: None,
+            pressed: None,
             band: false,
             band_at: None,
             pending_anchor: None,
@@ -250,6 +261,8 @@ impl Doc {
             return;
         }
         let pos = (!self.lines.is_empty()).then(|| self.rendered_pos(self.top));
+        // Its lines aren't the same ones any more.
+        self.unselect();
         let rendered = render(
             &self.md,
             width,
@@ -296,6 +309,7 @@ impl Doc {
             return;
         }
         let pos = (!self.source.is_empty()).then(|| self.source_pos(self.source_top));
+        self.unselect();
         let lines = highlight::highlight(&self.md, "md", theme, Style::default());
         let gutter = digits(lines.len()) + 1;
         let text_w = width.saturating_sub(gutter).max(1);
@@ -616,7 +630,7 @@ impl Doc {
     }
 
     /// Line `i` with the band's link (by id) highlighted, and any search
-    /// matches on it.
+    /// matches and selected text on it.
     fn highlighted(&self, i: usize, line: &RLine, link: Option<u32>, theme: &Theme) -> RLine {
         let mut line = line.clone();
         for l in &line.links {
@@ -625,21 +639,24 @@ impl Doc {
                 line.spans = wrap::restyle(line.spans, l.start, l.end, style);
             }
         }
-        let Some(search) = &self.search else {
-            return line;
-        };
-        let first = search.matches.partition_point(|m| m.0 < i);
-        for (n, &(_, start, end)) in search.matches[first..]
-            .iter()
-            .take_while(|m| m.0 == i)
-            .enumerate()
-        {
-            let style = if search.current == Some(first + n) {
-                Style::new().black().on_yellow()
-            } else {
-                Style::new().reversed()
-            };
-            line.spans = wrap::restyle(line.spans, start, end, style);
+        if let Some(search) = &self.search {
+            let first = search.matches.partition_point(|m| m.0 < i);
+            for (n, &(_, start, end)) in search.matches[first..]
+                .iter()
+                .take_while(|m| m.0 == i)
+                .enumerate()
+            {
+                let style = if search.current == Some(first + n) {
+                    Style::new().black().on_yellow()
+                } else {
+                    Style::new().reversed()
+                };
+                line.spans = wrap::restyle(line.spans, start, end, style);
+            }
+        }
+        let selected = self.selected.as_ref();
+        if let Some((start, end)) = selected.and_then(|s| s.on(Side::Rendered, i, line.text)) {
+            line.spans = wrap::restyle(line.spans, start, end, Style::new().reversed());
         }
         line
     }
@@ -665,14 +682,23 @@ impl Doc {
         let visible: Vec<Line> = self.source[self.source_top..]
             .iter()
             .take(self.height)
-            .map(|s| {
+            .enumerate()
+            .map(|(i, s)| {
                 let number = if s.seg == 0 {
                     format!("{:>gutter$} ", s.line)
                 } else {
                     " ".repeat(gutter + 1)
                 };
                 let mut spans = vec![Span::styled(number, number_style(s.line))];
-                spans.extend(s.spans.iter().cloned());
+                let text = (0, wrap::spans_width(&s.spans));
+                let selected = self.selected.as_ref();
+                match selected.and_then(|sel| sel.on(Side::Source, self.source_top + i, text)) {
+                    Some((start, end)) => {
+                        let style = Style::new().reversed();
+                        spans.extend(wrap::restyle(s.spans.clone(), start, end, style));
+                    }
+                    None => spans.extend(s.spans.iter().cloned()),
+                }
                 Line::from(spans)
             })
             .collect();
@@ -799,20 +825,6 @@ impl Doc {
             .iter()
             .position(|p| p.rendered.1 >= self.top)
             .unwrap_or(pieces.len().saturating_sub(1))
-    }
-
-    /// The piece on the rendered line at screen row `y`, if there's text.
-    pub fn piece_at(&self, y: u16) -> Option<usize> {
-        let area = self.rendered_area;
-        if y < area.y || y >= area.bottom() {
-            return None;
-        }
-        let line = self.top + usize::from(y - area.y);
-        let pieces = self.pieces();
-        pieces
-            .iter()
-            .position(|p| p.rendered.1 >= line)
-            .or(pieces.len().checked_sub(1))
     }
 
     /// The code block piece `i` is a line of, by its source lines.

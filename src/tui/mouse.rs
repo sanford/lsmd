@@ -1,17 +1,28 @@
 //! The mouse: the wheel scrolls what's under the pointer, clicks choose
-//! files and follow links, and dragging over the text copies what it
-//! covers, as Markdown.
+//! files and follow links, and dragging over the text, or clicking it two or
+//! three times, copies what's selected.
 
 use super::nav::Prompt;
 use super::{App, Focus};
-use crate::doc::Side;
+use crate::doc::{Side, Unit};
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::Position;
+use std::time::{Duration, Instant};
 
 /// Lines per wheel notch.
 const WHEEL: isize = 3;
+
+/// Clicks on the same spot this soon after each other count together.
+const AGAIN: Duration = Duration::from_millis(400);
+
+/// The last click on the text: when, where, and how many in a row.
+pub(super) struct Click {
+    at: Instant,
+    spot: (u16, u16),
+    count: u8,
+}
 
 impl App {
     pub(super) fn mouse(&mut self, m: MouseEvent) {
@@ -43,7 +54,7 @@ impl App {
             }
             return;
         }
-        if self.drag_mouse(m) {
+        if self.select_mouse(m) {
             return;
         }
         // The scrollbar and the outline pane take clicks and drags.
@@ -74,33 +85,16 @@ impl App {
                 }
             }
             MouseEventKind::Down(MouseButton::Left) if over_list => self.click_list(y),
-            MouseEventKind::Down(MouseButton::Left) => {
-                // A click on a side of the document gives it the keyboard.
-                if let Some(side) = self.current().and_then(|d| d.side_at(x, y)) {
-                    if self.split {
-                        self.source_focus = side == Side::Source;
-                    }
-                    if self.focus == Focus::List {
-                        self.switch_view();
-                    }
-                }
-                let url = self.current().and_then(|d| d.link_at(x, y));
-                if let Some(url) = url {
-                    if self.focus == Focus::List {
-                        self.reading = self.selected().map(|e| e.path.clone());
-                        self.focus = Focus::Reader;
-                    }
-                    self.follow(&url);
-                }
-            }
             _ => {}
         }
     }
 
-    /// Dragging over the rendered text selects the pieces it covers, and
-    /// letting go copies them. Returns whether it took the event.
-    fn drag_mouse(&mut self, m: MouseEvent) -> bool {
-        let y = m.row;
+    /// Selecting text: dragging over it takes in what's between, two clicks
+    /// a word, three a line; letting go copies it. A plain click waits for
+    /// the button to come up, in case it's the start of a drag. Returns
+    /// whether it took the event.
+    fn select_mouse(&mut self, m: MouseEvent) -> bool {
+        let (x, y) = (m.column, m.row);
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 // A click ends a selection made with the keyboard.
@@ -108,41 +102,93 @@ impl App {
                     self.prompt = None;
                     self.end_select();
                 }
-                let on_text = self
-                    .current()
-                    .is_some_and(|d| d.side_at(m.column, y) == Some(Side::Rendered));
-                self.drag_from = on_text
-                    .then(|| self.current().and_then(|d| d.piece_at(y)))
-                    .flatten();
-                false
+                self.drag_edge = None;
+                let count = match &self.click {
+                    Some(c) if c.spot == (x, y) && c.at.elapsed() < AGAIN => c.count % 3 + 1,
+                    _ => 1,
+                };
+                self.click = Some(Click {
+                    at: Instant::now(),
+                    spot: (x, y),
+                    count,
+                });
+                let unit = match count {
+                    1 => Unit::Char,
+                    2 => Unit::Word,
+                    _ => Unit::Line,
+                };
+                self.current().is_some_and(|d| d.press(x, y, unit))
             }
             MouseEventKind::Drag(MouseButton::Left) => {
-                let Some(anchor) = self.drag_from else {
+                let Some(doc) = self.current().filter(|d| d.pressed()) else {
                     return false;
                 };
-                let cursor = match &self.prompt {
-                    Some(Prompt::Select { cursor, .. }) => *cursor,
-                    _ => anchor,
-                };
-                let cursor = self.current().and_then(|d| d.piece_at(y)).unwrap_or(cursor);
-                self.select(anchor, cursor, true);
+                doc.drag(x, y);
+                let off = doc.drag_scroll(y);
+                self.drag_edge = off.then_some((x, y));
                 true
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                self.drag_from = None;
-                let Some(Prompt::Select {
-                    anchor,
-                    cursor,
-                    drag: true,
-                }) = self.prompt
-                else {
+                self.drag_edge = None;
+                let Some(doc) = self.current() else {
                     return false;
                 };
-                self.prompt = None;
-                self.copy_selection(anchor, cursor);
+                if !doc.release() {
+                    return false;
+                }
+                match doc.selected_text() {
+                    Some(text) => self.copy_text(&text),
+                    None if self.click.as_ref().is_none_or(|c| c.count == 1) => {
+                        self.click_text(x, y);
+                    }
+                    None => {}
+                }
+                true
+            }
+            // No button's down: it came up where the terminal couldn't see.
+            MouseEventKind::Moved => {
+                self.drag_edge = None;
+                if let Some(doc) = self.current() {
+                    doc.release();
+                }
                 true
             }
             _ => false,
+        }
+    }
+
+    /// While a drag's held past the edge of the text, scrolls on. The
+    /// terminal only says when the mouse moves, so this is on a timer.
+    pub(super) fn drag_on(&mut self) {
+        let Some((x, y)) = self.drag_edge else { return };
+        if let Some(doc) = self.current()
+            && doc.drag_scroll(y)
+        {
+            doc.drag(x, y);
+        } else {
+            self.drag_edge = None;
+        }
+    }
+
+    /// A click on the document gives its side the keyboard, and follows a
+    /// link.
+    fn click_text(&mut self, x: u16, y: u16) {
+        // First, while the document's still where it was clicked.
+        let url = self.current().and_then(|d| d.link_at(x, y));
+        if let Some(side) = self.current().and_then(|d| d.side_at(x, y)) {
+            if self.split {
+                self.source_focus = side == Side::Source;
+            }
+            if self.focus == Focus::List {
+                self.switch_view();
+            }
+        }
+        if let Some(url) = url {
+            if self.focus == Focus::List {
+                self.reading = self.selected().map(|e| e.path.clone());
+                self.focus = Focus::Reader;
+            }
+            self.follow(&url);
         }
     }
 

@@ -27,12 +27,8 @@ pub enum Prompt {
     /// A menu of actions: what to copy, or whether to open a link.
     Menu(Menu<Action>),
     /// Selecting pieces of the document to copy, from `anchor` to `cursor`
-    /// (see `Doc::pieces`); `drag` while the mouse is doing it.
-    Select {
-        anchor: usize,
-        cursor: usize,
-        drag: bool,
-    },
+    /// (see `Doc::pieces`).
+    Select { anchor: usize, cursor: usize },
     /// The outline or the links panel.
     Pick(Picker),
     /// Typing a search of every file's text.
@@ -204,11 +200,7 @@ impl App {
                 menu::Outcome::Close => {}
                 menu::Outcome::Choose(action) => self.act(action),
             },
-            Prompt::Select {
-                anchor,
-                cursor,
-                drag: _,
-            } => self.select_key(key, anchor, cursor),
+            Prompt::Select { anchor, cursor } => self.select_key(key, anchor, cursor),
             Prompt::Grep { mut query } => match key.code {
                 KeyCode::Esc => {}
                 KeyCode::Enter => self.start_grep(query),
@@ -416,7 +408,7 @@ impl App {
                 "  esc cancels".dim(),
             ]),
             Prompt::Menu(_) => Line::from(" key or ↑↓ ⏎ to choose  esc close".dim()),
-            Prompt::Select { anchor, cursor, .. } => {
+            Prompt::Select { anchor, cursor } => {
                 let (anchor, cursor) = (*anchor, *cursor);
                 self.select_footer(anchor, cursor)
             }

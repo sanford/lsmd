@@ -24,9 +24,24 @@ pub struct LinkSpan {
     pub id: u32,
 }
 
+/// How a line goes on from the one before it, for copying.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Join {
+    /// It doesn't: it's a line of its own.
+    #[default]
+    Line,
+    /// It was wrapped at a space.
+    Space,
+    /// It was wrapped within a word.
+    Word,
+    /// It isn't text: a border, or room for a picture.
+    Skip,
+}
+
 /// A wrapped line, with the links on it.
 #[derive(Default)]
 pub struct WLine {
+    pub join: Join,
     pub spans: Vec<Span<'static>>,
     pub links: Vec<LinkSpan>,
 }
@@ -156,8 +171,13 @@ impl Lines {
         self.w += tw;
     }
 
-    fn newline(&mut self) {
-        self.done.push(std::mem::take(&mut self.cur));
+    /// Starts a line, which goes on from this one as `join` says.
+    fn newline(&mut self, join: Join) {
+        let next = WLine {
+            join,
+            ..WLine::default()
+        };
+        self.done.push(std::mem::replace(&mut self.cur, next));
         self.w = 0;
     }
 }
@@ -171,7 +191,7 @@ pub fn wrap_links(pieces: &[Piece], width: usize) -> Vec<WLine> {
     for unit in units(pieces) {
         match unit {
             Unit::Break => {
-                out.newline();
+                out.newline(Join::Line);
                 space = None;
             }
             Unit::Space(style, link) => {
@@ -183,7 +203,11 @@ pub fn wrap_links(pieces: &[Piece], width: usize) -> Vec<WLine> {
                 let w: usize = parts.iter().map(|p| self::width(&p.text)).sum();
                 let space_w = usize::from(space.is_some());
                 if out.w > 0 && out.w + space_w + w > width {
-                    out.newline();
+                    out.newline(if space.is_some() {
+                        Join::Space
+                    } else {
+                        Join::Word
+                    });
                 } else if let Some((style, link)) = space {
                     out.push(" ".into(), style, link);
                 }
@@ -206,7 +230,7 @@ pub fn wrap_links(pieces: &[Piece], width: usize) -> Vec<WLine> {
                                 out.push(std::mem::take(&mut chunk), p.style, p.link);
                                 chunk_w = 0;
                             }
-                            out.newline();
+                            out.newline(Join::Word);
                         }
                         chunk.push_str(g);
                         chunk_w += gw;
@@ -219,11 +243,12 @@ pub fn wrap_links(pieces: &[Piece], width: usize) -> Vec<WLine> {
         }
     }
     if !out.cur.spans.is_empty() || out.done.is_empty() {
-        out.newline();
+        out.newline(Join::Line);
     }
     out.done
         .into_iter()
         .map(|l| WLine {
+            join: l.join,
             spans: merge(l.spans),
             links: l.links,
         })

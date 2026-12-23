@@ -22,7 +22,9 @@ use crate::watch::Watch;
 use crate::wrap;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
+};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
@@ -63,8 +65,8 @@ pub struct Settings {
     /// Open documents with their source alongside.
     pub split: bool,
     pub source_side: SourceSide,
-    /// Scroll and click with the mouse. (Selecting text then needs a
-    /// modifier key in most terminals.)
+    /// Scroll, click and select text with the mouse. (The terminal's own
+    /// selection then needs a modifier key in most terminals.)
     pub mouse: bool,
     /// Sort the list newest first.
     pub by_date: bool,
@@ -293,8 +295,10 @@ struct App {
     edit: Option<(PathBuf, usize)>,
     /// Ctrl-Z was pressed: stop, once the key's handled.
     suspend: bool,
-    /// The piece of the document a drag started on.
-    drag_from: Option<usize>,
+    /// The last click on the text, to tell double and triple clicks.
+    click: Option<mouse::Click>,
+    /// Where a drag's being held past the edge of the text, scrolling it.
+    drag_edge: Option<(u16, u16)>,
     /// Where big headings were drawn last frame.
     big_drawn: Vec<Rect>,
     /// Draw the screen again from scratch.
@@ -381,7 +385,8 @@ impl App {
             flash: None,
             edit: None,
             suspend: false,
-            drag_from: None,
+            click: None,
+            drag_edge: None,
             big_drawn: Vec::new(),
             redraw: false,
             grep: None,
@@ -425,15 +430,20 @@ impl App {
     }
 
     fn run(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
+        // The mouse moves faster than the screen can be drawn: take in all
+        // it's done before drawing, so that a selection keeps up with it.
+        let mut moving = false;
         loop {
-            self.receive();
-            self.preview_theme();
-            self.frame(terminal)?;
+            if !std::mem::take(&mut moving) || !event::poll(Duration::ZERO)? {
+                self.receive();
+                self.preview_theme();
+                self.frame(terminal)?;
+            }
             // While scanning or indexing, wake up now and then to show
             // what's new.
             let busy = self.scan.is_some() || self.indexing.is_some() || self.grep.is_some();
             let busy = busy || crate::picture::making() || self.figure_moving;
-            let wait = if busy || self.text_search.busy() {
+            let wait = if busy || self.text_search.busy() || self.drag_edge.is_some() {
                 Duration::from_millis(50)
             } else if self.watch.is_some() {
                 Duration::from_millis(250)
@@ -441,12 +451,17 @@ impl App {
                 Duration::from_secs(60)
             };
             if !event::poll(wait)? {
+                self.drag_on();
                 continue;
             }
             let key = match event::read()? {
                 Event::Key(key) => key,
                 Event::Mouse(m) => {
-                    self.flash = None;
+                    moving = matches!(m.kind, MouseEventKind::Moved | MouseEventKind::Drag(_));
+                    // Moving the mouse isn't done with the message.
+                    if !moving && !matches!(m.kind, MouseEventKind::Up(_)) {
+                        self.flash = None;
+                    }
                     self.mouse(m);
                     continue;
                 }
@@ -987,6 +1002,11 @@ impl App {
         self.flash = None;
         if self.help {
             self.help = false;
+            return false;
+        }
+        // A key's done with text selected with the mouse; Esc, only that.
+        let selected = self.current().is_some_and(|d| d.unselect());
+        if selected && key.code == KeyCode::Esc && self.prompt.is_none() {
             return false;
         }
         if let Some(prompt) = self.prompt.take() {
@@ -2429,6 +2449,64 @@ mod tests {
             app.key(KeyEvent::from(back));
             assert_eq!(app.reading, Some(dir.join("a.md")));
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A press on a link can start a drag; only a click follows it.
+    #[test]
+    fn dragging_from_a_link_selects_and_clicking_follows() {
+        use ratatui::crossterm::event::{MouseButton, MouseEvent};
+        let dir = std::env::temp_dir().join(format!("lsmd-drag-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.md"), "[to b](b.md) and more\n").unwrap();
+        std::fs::write(dir.join("b.md"), "# B\n").unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let mut app = scanned(&dir, Some(dir.join("a.md")));
+        let backend = ratatui::backend::TestBackend::new(80, 20);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| app.draw(f)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let (x, y) = buf
+            .area
+            .positions()
+            .map(|p| (p.x, p.y))
+            .find(|&(x, y)| {
+                x + 4 < 80
+                    && (0..4).all(|i| buf[(x + i, y)].symbol() == ["t", "o", " ", "b"][i as usize])
+            })
+            .unwrap();
+        let send = |app: &mut App, kind, column| {
+            app.mouse(MouseEvent {
+                kind,
+                column,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        let left = MouseButton::Left;
+        // Not let go: that would copy to the real clipboard.
+        send(&mut app, MouseEventKind::Down(left), x);
+        send(&mut app, MouseEventKind::Drag(left), x + 7);
+        let text = app.current().and_then(|d| d.selected_text());
+        assert_eq!(text.as_deref(), Some("to b (b."));
+        assert_eq!(app.reading, Some(dir.join("a.md")));
+        term.draw(|f| app.draw(f)).unwrap();
+        let on = |x| {
+            let style = term.backend().buffer()[(x, y)].style();
+            style.add_modifier.contains(Modifier::REVERSED)
+        };
+        assert!(on(x) && on(x + 7) && !on(x + 8));
+
+        // Esc drops the selection, and only that.
+        app.key(KeyEvent::from(KeyCode::Esc));
+        assert!(app.focus == Focus::Reader);
+        assert_eq!(app.current().and_then(|d| d.selected_text()), None);
+
+        app.click = None;
+        send(&mut app, MouseEventKind::Down(left), x);
+        assert_eq!(app.reading, Some(dir.join("a.md")));
+        send(&mut app, MouseEventKind::Up(left), x);
+        assert_eq!(app.reading, Some(dir.join("b.md")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1,7 +1,8 @@
 //! Copying (`c`): a menu of a code block, the section, the whole document,
 //! a link to the section, the file's path, or pieces of the document picked
-//! out with the keyboard or the mouse, each saying just what it'll copy.
-//! Everything but a path is copied as Markdown, as written.
+//! out with the keyboard, each saying just what it'll copy. Everything but
+//! a path is copied as Markdown, as written; text selected with the mouse,
+//! as it's shown.
 
 use super::App;
 use super::menu::{Item, Menu};
@@ -179,6 +180,16 @@ impl App {
         }
     }
 
+    /// Copies text selected with the mouse.
+    pub(super) fn copy_text(&mut self, text: &str) {
+        let what = match text.lines().count() {
+            1 if text.chars().count() <= 40 => format!("\"{text}\""),
+            1 => format!("{} characters", text.chars().count()),
+            n => lines(n),
+        };
+        self.put(text, &what);
+    }
+
     /// Copies `text`, and says so: "Copied `what`".
     fn put(&mut self, text: &str, what: &str) {
         self.flash = Some(match clipboard::copy(text) {
@@ -239,18 +250,14 @@ impl App {
             return;
         }
         let at = doc.piece_on_screen();
-        self.select(at, at, false);
+        self.select(at, at);
     }
 
     /// Shows pieces `anchor` to `cursor` selected.
-    pub(super) fn select(&mut self, anchor: usize, cursor: usize, drag: bool) {
+    pub(super) fn select(&mut self, anchor: usize, cursor: usize) {
         let Some(doc) = self.current() else { return };
         doc.select_pieces(anchor, cursor);
-        self.prompt = Some(Prompt::Select {
-            anchor,
-            cursor,
-            drag,
-        });
+        self.prompt = Some(Prompt::Select { anchor, cursor });
     }
 
     pub(super) fn end_select(&mut self) {
@@ -291,10 +298,10 @@ impl App {
                 to = if to > cursor { to + 1 } else { to - 1 };
             }
         }
-        self.select(anchor, to, false);
+        self.select(anchor, to);
     }
 
-    pub(super) fn copy_selection(&mut self, anchor: usize, cursor: usize) {
+    fn copy_selection(&mut self, anchor: usize, cursor: usize) {
         self.end_select();
         let Some(doc) = self.current() else { return };
         let (text, n) = doc.pieces_source(anchor, cursor);
